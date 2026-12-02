@@ -35,6 +35,11 @@ defmodule Amarula.Connection do
   # that worst case — see ConversationSender's own bound.
   @send_call_timeout_default 90_000
 
+  # Per-node crash guard (process_server_node/2): the newest outbound noise state,
+  # and the stanza classes the server redelivers until acked.
+  @noise_out_key :amarula_noise_out
+  @ack_on_crash ["message", "receipt", "notification", "call"]
+
   @doc false
   # The GenServer.call deadline shared by every consumer send/fetch — here and on
   # the `Amarula` facade, so both honour `config :amarula, send_call_timeout_ms:`.
@@ -2003,7 +2008,37 @@ defmodule Amarula.Connection do
     # The routing DECISION (node shape -> handler tag) is pure and lives in
     # Socket.Router; here we just run the chosen handler. Behaviour is unchanged
     # from the old inline {tag,type,child,xmlns} case.
-    dispatch_node(state, Router.route(node), node)
+    route = Router.route(node)
+    Process.delete(@noise_out_key)
+
+    try do
+      dispatch_node(state, route, node)
+    rescue
+      # Trust boundary: one bad server node must not crash the connection — the
+      # server would redeliver it after the reconnect and crash us again. Keep the
+      # pre-node state, but with the latest outbound noise state (a handler may
+      # have sent frames before raising; rolling the counter back reuses a nonce),
+      # then ack so the server stops redelivering.
+      error ->
+        Logger.error(
+          "Handler for #{node.tag} (#{route}) raised; node skipped:\n" <>
+            Exception.format(:error, error, __STACKTRACE__)
+        )
+
+        Amarula.Telemetry.emit([:amarula, :node, :exception], profile(state), %{count: 1}, %{
+          tag: node.tag,
+          route: route,
+          kind: error.__struct__
+        })
+
+        state =
+          case Process.delete(@noise_out_key) do
+            nil -> state
+            noise_state -> %{state | noise_state: noise_state}
+          end
+
+        if node.tag in @ack_on_crash, do: send_message_ack(state, node), else: state
+    end
   end
 
   # QR code generation for new device pairing.
@@ -2895,6 +2930,8 @@ defmodule Amarula.Connection do
     framed = <<0>> <> encoded
     {encrypted, updated_noise_state} = NoiseHandler.encode_frame(state.noise_state, framed)
     WebSocketClient.send_data(state.websocket_client, encrypted)
+    # Read only by process_server_node's rescue (see there).
+    Process.put(@noise_out_key, updated_noise_state)
     %{state | noise_state: updated_noise_state}
   end
 

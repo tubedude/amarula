@@ -1127,6 +1127,8 @@ defmodule Amarula do
     jid = Amarula.Address.to_jid!(jid)
     images = Enum.count(items, fn {t, _, _} -> t == :image end)
     videos = Enum.count(items, fn {t, _, _} -> t == :video end)
+    # Fail before the parent goes out, not halfway through the album.
+    Enum.each(items, fn {type, _, opts} -> validate_media_opts!(type, opts) end)
 
     with {:ok, parent_id} <- send_built(conn, jid, MessageEncoder.album(images, videos)) do
       parent_key = %Proto.MessageKey{remoteJid: jid, id: parent_id, fromMe: true}
@@ -1282,8 +1284,19 @@ defmodule Amarula do
     # `:album_parent` is an internal threading key (set by send_album), not a public
     # option — split it off so it doesn't trip the strict schema, then re-attach.
     {internal, public} = Keyword.split(opts, [:album_parent])
-    public = NimbleOptions.validate!(public, @send_media_opts)
+    public = validate_media_opts!(type, public)
     GenServer.call(conn, {:send_media, jid, type, data, public ++ internal}, send_call_timeout())
+  end
+
+  # Strict per type: an option `type` doesn't use (e.g. `:caption` on `:audio`)
+  # raises instead of being dropped silently.
+  defp validate_media_opts!(type, opts) do
+    opts = NimbleOptions.validate!(opts, @send_media_opts)
+
+    case Keyword.keys(opts) -- MessageEncoder.media_opts(type) do
+      [] -> opts
+      unused -> raise ArgumentError, "#{inspect(unused)} not supported for #{inspect(type)} media"
+    end
   end
 
   ## Receiving -----------------------------------------------------------------

@@ -1762,4 +1762,28 @@ defmodule Amarula.Protocol.Socket.ReceiveFlowTest do
       ]
     }
   end
+
+  describe "a handler that raises on a bad node" do
+    test "skips the node, acks it, emits telemetry, and keeps the connection up", ctx do
+      ref = attach_telemetry([[:amarula, :node, :exception]])
+      # A non-binary `from` makes the message handler raise (FunctionClauseError).
+      bad = Node.create("message", %{"from" => 1, "id" => "BAD1", "type" => "text"}, [])
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          inject(ctx, bad)
+          :sys.get_state(ctx.pid)
+        end)
+
+      assert Process.alive?(ctx.pid)
+      assert log =~ "Handler for message (message) raised"
+
+      assert_receive {[:amarula, :node, :exception], ^ref, %{count: 1},
+                      %{tag: "message", route: :message, kind: FunctionClauseError}}
+
+      assert_receive {:frame_out, %Node{tag: "ack"} = ack}
+      assert attr(ack, "id") == "BAD1"
+      assert attr(ack, "class") == "message"
+    end
+  end
 end

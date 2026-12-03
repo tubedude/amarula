@@ -29,6 +29,7 @@ defmodule Amarula.Telemetry do
   | `[:amarula, :send, :ack]` | `%{count}` | `%{profile, outcome, code}` — the server-side verdict on a relayed, tracked send (the send span closes at relay time, before the `<ack>`). `outcome` is `:ok` / `:rejected` / `:timeout` / `:sender_crashed`; `code` the server's rejection code (only for `:rejected`, else nil). One event per tracked send (duplicate acks don't count); a sender crash emits once with `count` = the parked sends it took out. |
   | `[:amarula, :message, :received]` | `%{count: 1, media_bytes}` | `%{profile, from_me?, group?, offline?, media?, media_kind}` |
   | `[:amarula, :decrypt, :exception]` | `%{count: 1}` | `%{profile, reason}` |
+  | `[:amarula, :node, :exception]` | `%{count: 1}` | `%{profile, tag, route, kind}` — a handler raised on a server node. The node is skipped (and acked if it is a message/receipt/notification/call); the connection stays up. `kind` is the exception module. |
   | `[:amarula, :reconnect, :scheduled]` | `%{count: 1, delay_ms, attempt}` | `%{profile}` |
   | `[:amarula, :stream_error, :received]` | `%{count: 1}` | `%{profile, code}` — every `<stream:error>`, including the post-pairing 515 restart (`code` distinguishes) |
   | `[:amarula, :retry, :received]` | `%{count: 1}` | `%{profile}` |
@@ -76,6 +77,7 @@ defmodule Amarula.Telemetry do
       [:amarula, :send, :ack],
       [:amarula, :message, :received],
       [:amarula, :decrypt, :exception],
+      [:amarula, :node, :exception],
       [:amarula, :reconnect, :scheduled],
       [:amarula, :stream_error, :received],
       [:amarula, :retry, :received],

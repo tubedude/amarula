@@ -326,6 +326,22 @@ defmodule Amarula.Protocol.Messages.MessageEncoder do
     }
   end
 
+  # Per-type options that land on the media proto. Single source for the builders
+  # below and for `media_opts/1`.
+  @media_fields %{
+    image: [:caption, :width, :height],
+    video: [:caption, :width, :height, :seconds, :gif_playback],
+    audio: [:seconds, :ptt, :waveform],
+    document: [:caption, :title, :file_name, :page_count, :jpeg_thumbnail],
+    sticker: [:width, :height, :is_animated]
+  }
+  @media_common_opts [:mimetype, :view_once, :quoted, :mentions, :album_parent]
+
+  @doc "Options `media/3` reads for `type`. Any other option would be dropped."
+  @spec media_opts(:image | :video | :audio | :document | :sticker) :: [atom()]
+  def media_opts(:video), do: [:ptv | @media_fields.video] ++ @media_common_opts
+  def media_opts(type), do: Map.fetch!(@media_fields, type) ++ @media_common_opts
+
   @doc """
   Build a media message of `type` (`:image`/`:video`/`:audio`/`:document`/
   `:sticker`) from an `encrypt`+`upload` result. `info` carries the uploaded
@@ -421,7 +437,7 @@ defmodule Amarula.Protocol.Messages.MessageEncoder do
       imageMessage:
         struct(
           Proto.Message.ImageMessage,
-          Map.merge(common, take(opts, [:caption, :width, :height]))
+          Map.merge(common, take(opts, @media_fields.image))
         )
     }
   end
@@ -431,7 +447,7 @@ defmodule Amarula.Protocol.Messages.MessageEncoder do
       videoMessage:
         struct(
           Proto.Message.VideoMessage,
-          Map.merge(common, take(opts, [:caption, :width, :height, :seconds, :gif_playback]))
+          Map.merge(common, take(opts, @media_fields.video))
         )
     }
   end
@@ -452,7 +468,7 @@ defmodule Amarula.Protocol.Messages.MessageEncoder do
       audioMessage:
         struct(
           Proto.Message.AudioMessage,
-          Map.merge(common, take(opts, [:seconds, :ptt, :waveform]))
+          Map.merge(common, take(opts, @media_fields.audio))
         )
     }
   end
@@ -464,7 +480,7 @@ defmodule Amarula.Protocol.Messages.MessageEncoder do
           Proto.Message.DocumentMessage,
           Map.merge(
             common,
-            take(opts, [:caption, :title, :file_name, :page_count, :jpeg_thumbnail])
+            take(opts, @media_fields.document)
           )
         )
     }
@@ -475,7 +491,7 @@ defmodule Amarula.Protocol.Messages.MessageEncoder do
       stickerMessage:
         struct(
           Proto.Message.StickerMessage,
-          Map.merge(common, take(opts, [:width, :height, :is_animated]))
+          Map.merge(common, take(opts, @media_fields.sticker))
         )
     }
   end

@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Pinned WhatsApp Web version bumped to `2.3000.1057137051`.**
+- **Proto regenerated from that version.** Additive only (e.g.
+  `audioStickerPackMessage`, which arrives as `:other` for now).
+
+### Fixed
+
+- **A handler that raises on one server node no longer crashes the connection.**
+  The node is logged, skipped and acked (message/receipt/notification/call), so the
+  server stops redelivering it. New `[:amarula, :node, :exception]` telemetry event.
+- **`send_media` raises on an option the media type doesn't use** (e.g. `:caption`
+  on `:audio`) instead of dropping it silently. `send_album` checks every item
+  before it sends anything.
+
 ## [0.6.2] - 2026-11-27
 
 ### Changed

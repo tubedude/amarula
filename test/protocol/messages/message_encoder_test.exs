@@ -540,6 +540,25 @@ defmodule Amarula.Protocol.Messages.MessageEncoderTest do
       end
     end
 
+    test "an option the media type doesn't use raises instead of being dropped" do
+      conn = dead_pid()
+
+      assert_raise ArgumentError, ~r/caption/, fn ->
+        Amarula.send_media(conn, "5511999999999@s.whatsapp.net", :audio, <<1>>, caption: "x")
+      end
+
+      assert_raise ArgumentError, ~r/ptv/, fn ->
+        Amarula.send_media(conn, "5511999999999@s.whatsapp.net", :image, <<1>>, ptv: true)
+      end
+
+      assert_raise ArgumentError, fn ->
+        Amarula.send_album(conn, "5511999999999@s.whatsapp.net", [
+          {:image, <<1>>, []},
+          {:image, <<1>>, seconds: 3}
+        ])
+      end
+    end
+
     test "every option a builder reads is accepted by the public validator (#62)" do
       # The inverse guard, through the REAL public entry point: `send_media/5` runs
       # `NimbleOptions.validate!` BEFORE any GenServer call, and it rejects unknown

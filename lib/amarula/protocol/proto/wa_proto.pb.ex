@@ -2732,6 +2732,7 @@ defmodule Amarula.Protocol.Proto.Message.RequestWelcomeMessageMetadata.WelcomeTr
 
   field(:CHAT_OPEN, 0)
   field(:COMPANION_PAIRING, 1)
+  field(:NON_META_AI_ACTIVATION, 2)
 end
 
 defmodule Amarula.Protocol.Proto.Message.ScheduledCallCreationMessage.CallType do
@@ -14721,6 +14722,8 @@ defmodule Amarula.Protocol.Proto.StatusAttribution.StatusTemplate do
   field(:templateId, 1, proto3_optional: true, type: :string)
   field(:templateName, 2, proto3_optional: true, type: :string)
   field(:thumbnailUrl, 3, proto3_optional: true, type: :string)
+  field(:isAiGenerated, 4, proto3_optional: true, type: :bool)
+  field(:categoryId, 5, proto3_optional: true, type: :string)
 end
 
 defmodule Amarula.Protocol.Proto.StatusAttribution do

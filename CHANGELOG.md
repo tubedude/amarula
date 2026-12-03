@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Pinned WhatsApp Web version bumped to `2.3000.1056900488`.**
+- **Pinned WhatsApp Web version bumped to `2.3000.1057137051`.**
 - **Proto regenerated from that version.** Additive only (e.g.
   `audioStickerPackMessage`, which arrives as `:other` for now).
 

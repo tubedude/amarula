@@ -1,7 +1,7 @@
 syntax = "proto3";
 package proto;
 
-/// WhatsApp Version: 2.3000.1056900488
+/// WhatsApp Version: 2.3000.1057137051
 
 message ACP2Setting {
     optional bool enabled = 1;
@@ -4411,6 +4411,7 @@ message Message {
         enum WelcomeTrigger {
             CHAT_OPEN = 0;
             COMPANION_PAIRING = 1;
+            NON_META_AI_ACTIVATION = 2;
         }
     }
     
@@ -5709,6 +5710,8 @@ message StatusAttribution {
         optional string templateId = 1;
         optional string templateName = 2;
         optional string thumbnailUrl = 3;
+        optional bool isAiGenerated = 4;
+        optional string categoryId = 5;
     }
     
     enum Type {

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-12-06
+
 ### Changed
 
 - **Pinned WhatsApp Web version bumped to `2.3000.1057137051`.**
@@ -1699,7 +1701,8 @@ First public release.
   the supervision tree down and frees the profile slot). The server-side
   device-unlink now lives only in `wipe_credentials/1`.
 
-[Unreleased]: https://github.com/tubedude/amarula/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/tubedude/amarula/compare/v0.6.3...HEAD
+[0.6.3]: https://github.com/tubedude/amarula/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/tubedude/amarula/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/tubedude/amarula/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/tubedude/amarula/compare/v0.5.13...v0.6.0

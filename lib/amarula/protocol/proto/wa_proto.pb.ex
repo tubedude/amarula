@@ -2732,6 +2732,7 @@ defmodule Amarula.Protocol.Proto.Message.RequestWelcomeMessageMetadata.WelcomeTr
 
   field(:CHAT_OPEN, 0)
   field(:COMPANION_PAIRING, 1)
+  field(:NON_META_AI_ACTIVATION, 2)
 end
 
 defmodule Amarula.Protocol.Proto.Message.ScheduledCallCreationMessage.CallType do
@@ -3076,6 +3077,21 @@ defmodule Amarula.Protocol.Proto.PaymentBackground.Type do
 
   field(:UNKNOWN, 0)
   field(:DEFAULT, 1)
+end
+
+defmodule Amarula.Protocol.Proto.PaymentGift.Occasion do
+  @moduledoc false
+
+  use Protobuf,
+    enum: true,
+    full_name: "proto.PaymentGift.Occasion",
+    protoc_gen_elixir_version: "0.17.1",
+    syntax: :proto3
+
+  field(:UNKNOWN, 0)
+  field(:BIRTHDAY, 1)
+  field(:NEW_YEAR, 2)
+  field(:CHRISTMAS, 3)
 end
 
 defmodule Amarula.Protocol.Proto.PaymentInfo.Currency do
@@ -4124,6 +4140,7 @@ defmodule Amarula.Protocol.Proto.WebMessageInfo.StubType do
   field(:POLL_ADDED_OPTION_REMOVED, 291)
   field(:POLL_OPTION_ADDED, 292)
   field(:GROUP_CUSTOM_REACTIONS, 293)
+  field(:SCHEDULED_MESSAGE_DELETED, 294)
 end
 
 defmodule Amarula.Protocol.Proto.ACP2Setting do
@@ -9009,6 +9026,7 @@ defmodule Amarula.Protocol.Proto.Message.AudioMessage do
   field(:backgroundArgb, 20, proto3_optional: true, type: :fixed32)
   field(:viewOnce, 21, proto3_optional: true, type: :bool)
   field(:accessibilityLabel, 22, proto3_optional: true, type: :string)
+  field(:caption, 24, proto3_optional: true, type: :string)
 end
 
 defmodule Amarula.Protocol.Proto.Message.BCallMessage do
@@ -11648,6 +11666,7 @@ defmodule Amarula.Protocol.Proto.Message.PollCreationMessage do
   field(:endTime, 9, proto3_optional: true, type: :int64)
   field(:hideParticipantName, 10, proto3_optional: true, type: :bool)
   field(:allowAddOption, 11, proto3_optional: true, type: :bool)
+  field(:shuffleOptions, 12, proto3_optional: true, type: :bool)
 end
 
 defmodule Amarula.Protocol.Proto.Message.PollEncValue do
@@ -12160,6 +12179,7 @@ defmodule Amarula.Protocol.Proto.Message.SendPaymentMessage do
   field(:requestMessageKey, 3, proto3_optional: true, type: Amarula.Protocol.Proto.MessageKey)
   field(:background, 4, proto3_optional: true, type: Amarula.Protocol.Proto.PaymentBackground)
   field(:transactionData, 5, proto3_optional: true, type: :string)
+  field(:gift, 6, proto3_optional: true, type: Amarula.Protocol.Proto.PaymentGift)
 end
 
 defmodule Amarula.Protocol.Proto.Message.SenderKeyDistributionMessage do
@@ -12384,6 +12404,20 @@ defmodule Amarula.Protocol.Proto.Message.StickerMessage do
   field(:audioMessage, 26, type: Amarula.Protocol.Proto.Message.AudioMessage, oneof: 0)
 end
 
+defmodule Amarula.Protocol.Proto.Message.StickerPackMessage.Sticker.Audio do
+  @moduledoc false
+
+  use Protobuf,
+    full_name: "proto.Message.StickerPackMessage.Sticker.Audio",
+    protoc_gen_elixir_version: "0.17.1",
+    syntax: :proto3
+
+  field(:fileName, 1, proto3_optional: true, type: :string)
+  field(:fileSha256, 2, proto3_optional: true, type: :bytes)
+  field(:mimetype, 3, proto3_optional: true, type: :string)
+  field(:waveform, 4, proto3_optional: true, type: :bytes)
+end
+
 defmodule Amarula.Protocol.Proto.Message.StickerPackMessage.Sticker do
   @moduledoc false
 
@@ -12399,6 +12433,11 @@ defmodule Amarula.Protocol.Proto.Message.StickerPackMessage.Sticker do
   field(:isLottie, 5, proto3_optional: true, type: :bool)
   field(:mimetype, 6, proto3_optional: true, type: :string)
   field(:premium, 7, proto3_optional: true, type: :int32)
+
+  field(:audio, 8,
+    proto3_optional: true,
+    type: Amarula.Protocol.Proto.Message.StickerPackMessage.Sticker.Audio
+  )
 end
 
 defmodule Amarula.Protocol.Proto.Message.StickerPackMessage do
@@ -13252,6 +13291,11 @@ defmodule Amarula.Protocol.Proto.Message do
     proto3_optional: true,
     type: Amarula.Protocol.Proto.Message.PaymentDetailsMessage
   )
+
+  field(:audioStickerPackMessage, 142,
+    proto3_optional: true,
+    type: Amarula.Protocol.Proto.Message.FutureProofMessage
+  )
 end
 
 defmodule Amarula.Protocol.Proto.MessageAddOn do
@@ -13539,6 +13583,18 @@ defmodule Amarula.Protocol.Proto.MsgOpaqueData.PollVotesSnapshot do
   )
 end
 
+defmodule Amarula.Protocol.Proto.MsgOpaqueData.ReportingTokenContentInfo do
+  @moduledoc false
+
+  use Protobuf,
+    full_name: "proto.MsgOpaqueData.ReportingTokenContentInfo",
+    protoc_gen_elixir_version: "0.17.1",
+    syntax: :proto3
+
+  field(:content, 1, proto3_optional: true, type: :bytes)
+  field(:version, 2, proto3_optional: true, type: :uint32)
+end
+
 defmodule Amarula.Protocol.Proto.MsgOpaqueData do
   @moduledoc false
 
@@ -13636,6 +13692,11 @@ defmodule Amarula.Protocol.Proto.MsgOpaqueData do
   field(:sharableEventInviteLocationName, 66, proto3_optional: true, type: :string)
   field(:sharableEventInviteCoverImageHandle, 67, proto3_optional: true, type: :string)
   field(:sharableEventInviteLastUpdatedTsUsec, 68, proto3_optional: true, type: :int64)
+
+  field(:reportingTokenContentInfo, 69,
+    proto3_optional: true,
+    type: Amarula.Protocol.Proto.MsgOpaqueData.ReportingTokenContentInfo
+  )
 end
 
 defmodule Amarula.Protocol.Proto.MsgRowOpaqueData do
@@ -13849,6 +13910,26 @@ defmodule Amarula.Protocol.Proto.PaymentBackground do
   field(:type, 10,
     proto3_optional: true,
     type: Amarula.Protocol.Proto.PaymentBackground.Type,
+    enum: true
+  )
+end
+
+defmodule Amarula.Protocol.Proto.PaymentGift do
+  @moduledoc false
+
+  use Protobuf,
+    full_name: "proto.PaymentGift",
+    protoc_gen_elixir_version: "0.17.1",
+    syntax: :proto3
+
+  field(:version, 1, proto3_optional: true, type: :uint32)
+  field(:look, 2, proto3_optional: true, type: :string)
+  field(:design, 3, proto3_optional: true, type: :uint32)
+  field(:seed, 4, proto3_optional: true, type: :int64)
+
+  field(:occasion, 5,
+    proto3_optional: true,
+    type: Amarula.Protocol.Proto.PaymentGift.Occasion,
     enum: true
   )
 end
@@ -14641,6 +14722,8 @@ defmodule Amarula.Protocol.Proto.StatusAttribution.StatusTemplate do
   field(:templateId, 1, proto3_optional: true, type: :string)
   field(:templateName, 2, proto3_optional: true, type: :string)
   field(:thumbnailUrl, 3, proto3_optional: true, type: :string)
+  field(:isAiGenerated, 4, proto3_optional: true, type: :bool)
+  field(:categoryId, 5, proto3_optional: true, type: :string)
 end
 
 defmodule Amarula.Protocol.Proto.StatusAttribution do
@@ -14716,6 +14799,26 @@ defmodule Amarula.Protocol.Proto.StatusPixKey do
   field(:displayName, 3, proto3_optional: true, type: :string)
 end
 
+defmodule Amarula.Protocol.Proto.StickerAudio do
+  @moduledoc false
+
+  use Protobuf,
+    full_name: "proto.StickerAudio",
+    protoc_gen_elixir_version: "0.17.1",
+    syntax: :proto3
+
+  field(:url, 1, proto3_optional: true, type: :string)
+  field(:mimetype, 2, proto3_optional: true, type: :string)
+  field(:fileSha256, 3, proto3_optional: true, type: :bytes)
+  field(:fileLength, 4, proto3_optional: true, type: :uint64)
+  field(:seconds, 5, proto3_optional: true, type: :uint32)
+  field(:mediaKey, 7, proto3_optional: true, type: :bytes)
+  field(:fileEncSha256, 8, proto3_optional: true, type: :bytes)
+  field(:directPath, 9, proto3_optional: true, type: :string)
+  field(:mediaKeyTimestamp, 10, proto3_optional: true, type: :int64)
+  field(:waveform, 19, proto3_optional: true, type: :bytes)
+end
+
 defmodule Amarula.Protocol.Proto.StickerMetadata do
   @moduledoc false
 
@@ -14738,6 +14841,7 @@ defmodule Amarula.Protocol.Proto.StickerMetadata do
   field(:isLottie, 12, proto3_optional: true, type: :bool)
   field(:imageHash, 13, proto3_optional: true, type: :string)
   field(:isAvatarSticker, 14, proto3_optional: true, type: :bool)
+  field(:audio, 15, proto3_optional: true, type: Amarula.Protocol.Proto.StickerAudio)
 end
 
 defmodule Amarula.Protocol.Proto.SyncActionData do
@@ -15998,6 +16102,7 @@ defmodule Amarula.Protocol.Proto.SyncActionValue.StickerAction do
   field(:isLottie, 11, proto3_optional: true, type: :bool)
   field(:imageHash, 12, proto3_optional: true, type: :string)
   field(:isAvatarSticker, 13, proto3_optional: true, type: :bool)
+  field(:audio, 14, proto3_optional: true, type: Amarula.Protocol.Proto.StickerAudio)
 end
 
 defmodule Amarula.Protocol.Proto.SyncActionValue.SubscriptionAction do
@@ -16135,6 +16240,7 @@ defmodule Amarula.Protocol.Proto.SyncActionValue.UnarchiveChatsSetting do
     syntax: :proto3
 
   field(:unarchiveChats, 1, proto3_optional: true, type: :bool)
+  field(:unarchiveChannels, 2, proto3_optional: true, type: :bool)
 end
 
 defmodule Amarula.Protocol.Proto.SyncActionValue.UserStatusMuteAction do

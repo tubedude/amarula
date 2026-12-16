@@ -21,7 +21,7 @@ defmodule Amarula.Telemetry do
 
   | Event | Measurements | Metadata |
   |-------|--------------|----------|
-  | `[:amarula, :connection, :update]` | `%{count: 1}` | `%{profile, state}` |
+  | `[:amarula, :connection, :update]` | `%{count: 1}` | `%{profile, state, reason, code}` — `reason` (normalized disconnect reason atom, e.g. `:logged_out`, `:replaced`, `:forbidden`, `:timeout`) and `code` (WhatsApp protocol int, e.g. `401`, `440`, `403`, `503`) are nil-safe tags populated on `:disconnected` / `:closed` transitions |
   | `[:amarula, :sink, :down]` | `%{count: 1}` | `%{profile, sink, reason}` — the consumer event sink died; `sink` is the pid/name, `reason` the exit. Events drop until a new sink is attached (`set_parent/2`) or a name-based sink re-resolves. |
   | `[:amarula, :send, :start]` | `%{monotonic_time, system_time}` | `%{profile, kind, media?, media_kind}` |
   | `[:amarula, :send, :stop]` | `%{duration, bytes}` | `%{profile, kind, media?, media_kind, result, error_stage, error_reason}` — `result` is `:ok`/`:error`; on `:error`, `error_stage` is the failing pipe stage (`:resolve_devices`/`:ensure_sessions`/`:encrypt`/`:relay`) and `error_reason` a normalized, JID-free reason atom (e.g. `:not_on_whatsapp`, `:timeout`) or nil; all three are nil-safe tags on success (`:ok`/nil/nil) |
@@ -31,7 +31,7 @@ defmodule Amarula.Telemetry do
   | `[:amarula, :decrypt, :exception]` | `%{count: 1}` | `%{profile, reason}` |
   | `[:amarula, :node, :exception]` | `%{count: 1}` | `%{profile, tag, route, kind}` — a handler raised on a server node. The node is skipped (and acked if it is a message/receipt/notification/call); the connection stays up. `kind` is the exception module. |
   | `[:amarula, :reconnect, :scheduled]` | `%{count: 1, delay_ms, attempt}` | `%{profile}` |
-  | `[:amarula, :stream_error, :received]` | `%{count: 1}` | `%{profile, code}` — every `<stream:error>`, including the post-pairing 515 restart (`code` distinguishes) |
+  | `[:amarula, :stream_error, :received]` | `%{count: 1}` | `%{profile, code, reason}` — every `<stream:error>`, including the post-pairing 515 restart (`code` and normalized `reason` atom distinguish, e.g. `440`/`:replaced`, `401`/`:logged_out`, `515`/`:restart_required`) |
   | `[:amarula, :retry, :received]` | `%{count: 1}` | `%{profile}` |
   | `[:amarula, :retry, :sent]` | `%{count: 1, attempt}` | `%{profile}` — `attempt` = escalating per-peer retry count; a high/rising value flags an unrecoverable peer |
   | `[:amarula, :iq, :timeout]` | `%{count: 1}` | `%{profile, kind}` — an outbound IQ got no reply within the timeout (the primary sick-connection signal). `kind` is the tracked bootstrap kind (`:prekey_count`/`:digest`/`:app_state_sync`/…); a blocking waiter (send-path USync/bundle/metadata) carries no kind, so the key is absent. |

@@ -718,7 +718,9 @@ defmodule Amarula.Connection do
         {:reply, :ok, state}
 
       _ ->
-        new_state = attempt_connection(state)
+        # An explicit connect/reconnect starts with a fresh retry budget (e.g.
+        # after exhausting max_retries or recovering from a terminal :closed).
+        new_state = attempt_connection(%{state | retry_count: 0})
         {:reply, :ok, new_state}
     end
   end
@@ -1099,8 +1101,14 @@ defmodule Amarula.Connection do
   end
 
   @impl GenServer
+  def handle_info({:ws_event, _ws_pid, {:close, _data}}, %{connection_state: :closed} = state) do
+    Logger.debug("Ignoring WebSocket close event on already-closed connection")
+    {:noreply, state}
+  end
+
   def handle_info({:ws_event, _ws_pid, {:close, data}}, state) do
     Logger.debug("WebSocket connection closed: #{inspect(data)}")
+    disconnect = Login.classify_disconnect({:socket_closed, data})
 
     # Drop the pid so further events from this socket are ignored as stale.
     # Count the close toward backoff/give-up like the error path does.
@@ -1112,7 +1120,7 @@ defmodule Amarula.Connection do
     }
 
     # Emit connection update event
-    emit_connection_update(new_state, :disconnected)
+    emit_connection_update(new_state, :disconnected, disconnect)
 
     # Attempt reconnection if not manually disconnected
     new_state =
@@ -1120,8 +1128,8 @@ defmodule Amarula.Connection do
         schedule_reconnect(new_state)
       else
         Logger.error("Max retry attempts reached, giving up")
-        updated = %{new_state | connection_state: :closed}
-        emit_connection_update(updated, :closed)
+        updated = %{teardown_connection(new_state) | connection_state: :closed}
+        emit_connection_update(updated, :closed, disconnect)
         updated
       end
 
@@ -1129,6 +1137,11 @@ defmodule Amarula.Connection do
   end
 
   @impl GenServer
+  def handle_info({:ws_event, _ws_pid, {:error, _error}}, %{connection_state: :closed} = state) do
+    Logger.debug("Ignoring WebSocket error event on already-closed connection")
+    {:noreply, state}
+  end
+
   def handle_info({:ws_event, _ws_pid, {:error, error}}, state) do
     Logger.error("WebSocket error: #{inspect(error)}")
 
@@ -1251,17 +1264,30 @@ defmodule Amarula.Connection do
   end
 
   @impl GenServer
+  def handle_info(:next_qr, %{connection_state: :closed} = state) do
+    {:noreply, state}
+  end
+
   def handle_info(:next_qr, state) do
     {:noreply, emit_next_qr(state)}
   end
 
   @impl GenServer
+  def handle_info(:reconnect, %{connection_state: :closed} = state) do
+    Logger.debug("Ignoring stale :reconnect timer on already-closed connection")
+    {:noreply, state}
+  end
+
   def handle_info(:reconnect, state) do
     new_state = attempt_connection(state)
     {:noreply, new_state}
   end
 
   @impl GenServer
+  def handle_info(:connection_timeout, %{connection_state: :closed} = state) do
+    {:noreply, state}
+  end
+
   def handle_info(:connection_timeout, state) do
     Logger.error("Connection timeout")
 
@@ -1270,6 +1296,10 @@ defmodule Amarula.Connection do
   end
 
   @impl GenServer
+  def handle_info(:handshake_timeout, %{connection_state: :closed} = state) do
+    {:noreply, state}
+  end
+
   def handle_info(:handshake_timeout, state) do
     Logger.error("Handshake timeout")
 
@@ -1420,6 +1450,10 @@ defmodule Amarula.Connection do
   # Handle keep-alive messages
   # This matches Baileys startKeepAliveRequest() behavior exactly
   @impl GenServer
+  def handle_info(:send_keep_alive, %{connection_state: :closed} = state) do
+    {:noreply, state}
+  end
+
   def handle_info(:send_keep_alive, state) do
     # Self-heal the sink monitor off the existing heartbeat: a name sink that was
     # unheld when attached (or when its holder last died) delivers via per-event
@@ -1591,6 +1625,38 @@ defmodule Amarula.Connection do
   end
 
   defp handle_connection_error(state, error) do
+    disconnect = Login.classify_disconnect(error)
+
+    if disconnect.terminal? do
+      handle_terminal_disconnect(state, error, disconnect)
+    else
+      handle_retryable_error(state, error, disconnect)
+    end
+  end
+
+  # Non-recoverable disconnects (401 logged out / device_removed, 440 conflict /
+  # replaced, 403 forbidden): tear down the socket and timers immediately, move
+  # straight to :closed, and never schedule a reconnect.
+  defp handle_terminal_disconnect(state, error, disconnect) do
+    Logger.error(
+      "Terminal connection error (#{disconnect.reason}, code=#{inspect(disconnect.code)}): " <>
+        "#{inspect(error)} — closing without retrying"
+    )
+
+    new_state =
+      state
+      |> teardown_connection()
+      |> Map.merge(%{
+        connection_state: :closed,
+        last_error: error
+      })
+
+    emit_event(new_state, :error, error)
+    emit_connection_update(new_state, :closed, disconnect)
+    new_state
+  end
+
+  defp handle_retryable_error(state, error, disconnect) do
     # :xml_stream_end is the server ending the stream — normal after the 515
     # restart (we reconnect right after), so don't log it as an error.
     case error do
@@ -1598,17 +1664,18 @@ defmodule Amarula.Connection do
       _ -> Logger.error("Connection error: #{inspect(error)}")
     end
 
-    new_state = %{
-      state
-      | connection_state: :disconnected,
-        last_error: error,
-        retry_count: state.retry_count + 1
-    }
-
     # Cancel connection timeout timer
     if state.connection_timeout_timer do
       Process.cancel_timer(state.connection_timeout_timer)
     end
+
+    new_state = %{
+      state
+      | connection_state: :disconnected,
+        connection_timeout_timer: nil,
+        last_error: error,
+        retry_count: state.retry_count + 1
+    }
 
     # Emit error event
     emit_event(new_state, :error, error)
@@ -1619,7 +1686,7 @@ defmodule Amarula.Connection do
         schedule_reconnect(new_state)
       else
         Logger.error("Max retry attempts reached, giving up")
-        %{new_state | connection_state: :closed}
+        %{teardown_connection(new_state) | connection_state: :closed}
       end
 
     # Announce the down-transition. Previously the error paths emitted only
@@ -1627,7 +1694,7 @@ defmodule Amarula.Connection do
     # consumer tracking connection state never saw the drop and its UI went stale
     # on the last "open". Emit the resulting state (:disconnected, or :closed once
     # retries are exhausted).
-    emit_connection_update(new_state, new_state.connection_state)
+    emit_connection_update(new_state, new_state.connection_state, disconnect)
     new_state
   end
 
@@ -1652,15 +1719,23 @@ defmodule Amarula.Connection do
     round(exponential_delay + jitter)
   end
 
-  defp emit_connection_update(state, connection_state) do
-    update = %{
+  defp emit_connection_update(state, connection_state, disconnect \\ nil) do
+    base = %{
       connection: connection_state,
       received_pending_notifications: false,
       qr: nil
     }
 
+    update =
+      case disconnect do
+        nil -> base
+        %{reason: reason} = info -> Map.merge(base, %{reason: reason, last_disconnect: info})
+      end
+
     Amarula.Telemetry.emit([:amarula, :connection, :update], profile(state), %{count: 1}, %{
-      state: connection_state
+      state: connection_state,
+      reason: disconnect && disconnect.reason,
+      code: disconnect && disconnect.code
     })
 
     emit_event(state, :connection_update, update)
@@ -1932,11 +2007,22 @@ defmodule Amarula.Connection do
       # increments and desync the cipher (server rejects later frames with bad-mac).
       state = %{state | noise_state: updated_noise_state}
 
-      # Process each decoded frame and accumulate state changes.
+      # Process each decoded frame and accumulate state changes. Stop early if a
+      # frame tore down this stream (terminal :closed or a 515 restart that cleared
+      # noise_state) so a trailing <xmlstreamend/> in the same read cannot undo
+      # the terminal close or race the fresh socket.
       updated_state =
         frames
         |> Enum.with_index()
-        |> Enum.reduce(state, &process_indexed_frame/2)
+        |> Enum.reduce_while(state, fn indexed_frame, acc_state ->
+          next_state = process_indexed_frame(indexed_frame, acc_state)
+
+          if next_state.connection_state == :closed or is_nil(next_state.noise_state) do
+            {:halt, next_state}
+          else
+            {:cont, next_state}
+          end
+        end)
 
       # noise_state already lives inside updated_state and reflects both the read
       # decode and any sends performed while handling these frames.
@@ -2699,9 +2785,11 @@ defmodule Amarula.Connection do
 
   defp handle_stream_error(state, node) do
     {code, reason} = Login.stream_error_details(node)
+    disconnect = Login.classify_disconnect({:stream_error, code, reason})
 
     Amarula.Telemetry.emit([:amarula, :stream_error, :received], profile(state), %{count: 1}, %{
-      code: code
+      code: code,
+      reason: disconnect.reason
     })
 
     if code == @stream_error_restart_required do
@@ -2717,9 +2805,9 @@ defmodule Amarula.Connection do
     end
   end
 
-  # Tear down the current socket and reconnect immediately, keeping auth creds.
-  # The handshake then sends a login (not registration) payload since creds.me is set.
-  defp restart_connection(state) do
+  # Cancel timers, drain parked callers, and tear down the current websocket.
+  # Shared by 515 in-process restarts, terminal disconnects, and retry give-up.
+  defp teardown_connection(state) do
     if state.keep_alive_timer do
       Process.cancel_timer(state.keep_alive_timer)
     end
@@ -2732,9 +2820,16 @@ defmodule Amarula.Connection do
     |> Map.merge(%{
       noise_state: nil,
       handshake_state: nil,
-      keep_alive_timer: nil,
-      retry_count: 0
+      keep_alive_timer: nil
     })
+  end
+
+  # Tear down the current socket and reconnect immediately, keeping auth creds.
+  # The handshake then sends a login (not registration) payload since creds.me is set.
+  defp restart_connection(state) do
+    state
+    |> teardown_connection()
+    |> Map.put(:retry_count, 0)
     |> attempt_connection()
   end
 
@@ -2958,7 +3053,7 @@ defmodule Amarula.Connection do
 
   defp handle_connection_failure(state, node) do
     Logger.error("Connection failure: #{NodeUtils.binary_node_to_string(node)}")
-    reason = NodeUtils.get_attr(node, "reason") || "unknown"
+    reason = Login.connection_failure_reason(node)
     handle_connection_error(state, {:connection_failure, reason})
   end
 
@@ -2972,6 +3067,11 @@ defmodule Amarula.Connection do
     # auto-acks CB:iq,,ping with { type: 'result', to, id }.
     msg_id = NodeUtils.get_attr(node, "id")
     send_binary_node(state, Pairing.pair_device_ack_node(msg_id))
+  end
+
+  defp handle_xml_stream_end(%{connection_state: :closed} = state, _node) do
+    Logger.debug("Ignoring xmlstreamend on already-closed connection")
+    state
   end
 
   defp handle_xml_stream_end(state, _node) do

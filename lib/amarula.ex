@@ -203,7 +203,13 @@ defmodule Amarula do
   @typedoc """
   Events delivered to `parent_pid` as `{:amarula, type, data}`:
 
-    * `:connection_update` — `%{connection: state, qr: qr | nil, ...}` (partial map)
+    * `:connection_update` — `%{connection: state, qr: qr | nil, ...}` (partial map).
+      On `:disconnected` and `:closed` transitions, also carries `reason`
+      (normalized atom, e.g. `:logged_out`, `:replaced`, `:forbidden`, `:timeout`,
+      `:unavailable_service`) and `last_disconnect`
+      (`%{code: integer() | nil, reason: atom(), terminal?: boolean(), error: term()}`).
+      Terminal disconnects (`401`/`:logged_out`, `440`/`:replaced`, `403`/`:forbidden`)
+      transition straight to `:closed` without retrying.
     * `:messages_upsert`   — `%{from: jid, id: id, messages: [%Amarula.Msg{}]}`.
       Real user messages only — control frames are split off (see `:protocol_update`).
     * `:protocol_update`   — `%{from: jid, id: id, messages: [%Amarula.Msg{}]}` whose

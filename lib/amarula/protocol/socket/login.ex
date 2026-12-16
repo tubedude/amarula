@@ -14,7 +14,23 @@ defmodule Amarula.Protocol.Socket.Login do
 
   alias Amarula.Protocol.Binary.{Node, NodeUtils}
   alias Amarula.Protocol.Crypto.{Constants, NoiseHandler}
-  alias Amarula.Protocol.Socket.ConnectionValidator
+  alias Amarula.Protocol.Socket.{ConnectionValidator, Types}
+
+  # Baileys DisconnectReason codes treated as terminal (non-retryable):
+  # 401 loggedOut / device_removed, 403 forbidden, 440 connectionReplaced / conflict.
+  @terminal_disconnect_codes [401, 403, 440]
+
+  @disconnect_code_reasons %{
+    401 => :logged_out,
+    403 => :forbidden,
+    408 => :connection_lost,
+    411 => :multidevice_mismatch,
+    428 => :connection_closed,
+    440 => :replaced,
+    500 => :bad_session,
+    503 => :unavailable_service,
+    515 => :restart_required
+  }
 
   @doc """
   Build the ClientHello frame + initial handshake state from creds/config.
@@ -226,25 +242,134 @@ defmodule Amarula.Protocol.Socket.Login do
     end
   end
 
-  @doc "Extract `{code, reason}` from a `<stream:error>` stanza (Baileys `getErrorCodeFromStreamError`)."
+  @doc """
+  Extract `{code, reason}` from a `<stream:error>` stanza (Baileys
+  `getErrorCodeFromStreamError`).
+
+  WhatsApp sends `<stream:error><conflict type="replaced"/></stream:error>` and
+  `<stream:error><conflict type="device_removed"/></stream:error>` without a
+  `code` attribute — map `"conflict"` to `440` (`connectionReplaced`) and
+  `conflict` with `type="device_removed"` to `401` (`loggedOut`) instead of
+  falling back to `500`.
+  """
   @spec stream_error_details(Node.t()) :: {integer(), String.t()}
   def stream_error_details(node) do
-    # get_first_child_tag/1 returns "" (never nil) for a childless node, so the
-    # "unknown" fallback has to test for the empty string — `|| "unknown"` never
-    # fired, and a childless stream error surfaced as an empty reason.
+    first_child = List.first(NodeUtils.get_all_binary_node_children(node))
+    child_tag = (first_child && non_empty_string(first_child.tag)) || "unknown"
+    child_type = first_child && non_empty_string(NodeUtils.get_attr(first_child, "type"))
+
     reason =
-      case NodeUtils.get_first_child_tag(node) do
-        "" -> "unknown"
-        tag -> tag
+      if child_tag == "conflict" and not is_nil(child_type) do
+        child_type
+      else
+        child_tag
       end
 
     code =
-      case Integer.parse(NodeUtils.get_attr(node, "code") || "") do
-        {code, _} -> code
-        :error -> 500
-      end
+      parse_code(NodeUtils.get_attr(node, "code")) ||
+        stream_error_fallback_code(child_tag, child_type)
 
     {code, reason}
+  end
+
+  @doc """
+  Extract the `reason` attribute from a `<failure>` stanza (Baileys `CB:failure`),
+  parsing numeric status codes (e.g. `"401"` → `401`) to integers.
+  """
+  @spec connection_failure_reason(Node.t()) :: integer() | String.t()
+  def connection_failure_reason(node) do
+    raw = non_empty_string(NodeUtils.get_attr(node, "reason"))
+
+    case parse_code(raw) do
+      code when is_integer(code) -> code
+      nil -> raw || "unknown"
+    end
+  end
+
+  @doc """
+  Classify a connection error into a structured `t:Types.disconnect_info/0` map
+  with normalized `:reason`, protocol `:code` (or `nil`), and `:terminal?`.
+
+  Terminal errors (`401` logged out / `device_removed`, `440` conflict /
+  `replaced`, `403` forbidden) must not auto-retry.
+  """
+  @spec classify_disconnect(term()) :: Types.disconnect_info()
+  def classify_disconnect({:stream_error, code, reason} = error) when is_integer(code) do
+    cond do
+      code in @terminal_disconnect_codes ->
+        %{
+          code: code,
+          reason: Map.fetch!(@disconnect_code_reasons, code),
+          terminal?: true,
+          error: error
+        }
+
+      reason == "device_removed" ->
+        %{code: code, reason: :logged_out, terminal?: true, error: error}
+
+      reason in ["conflict", "replaced"] ->
+        %{code: code, reason: :replaced, terminal?: true, error: error}
+
+      true ->
+        %{
+          code: code,
+          reason: Map.get(@disconnect_code_reasons, code, :stream_error),
+          terminal?: false,
+          error: error
+        }
+    end
+  end
+
+  def classify_disconnect({:connection_failure, code} = error) when is_integer(code) do
+    %{
+      code: code,
+      reason: Map.get(@disconnect_code_reasons, code, :connection_failure),
+      terminal?: code in @terminal_disconnect_codes,
+      error: error
+    }
+  end
+
+  def classify_disconnect({:connection_failure, reason} = error) when is_binary(reason) do
+    case reason do
+      r when r in ["device_removed", "logged_out"] ->
+        %{code: 401, reason: :logged_out, terminal?: true, error: error}
+
+      r when r in ["conflict", "replaced"] ->
+        %{code: 440, reason: :replaced, terminal?: true, error: error}
+
+      "forbidden" ->
+        %{code: 403, reason: :forbidden, terminal?: true, error: error}
+
+      _ ->
+        %{code: nil, reason: :connection_failure, terminal?: false, error: error}
+    end
+  end
+
+  def classify_disconnect(error)
+      when error in [
+             :timeout,
+             :handshake_timeout,
+             :server_response_timeout,
+             :connection_lost,
+             :xml_stream_end
+           ] do
+    %{code: nil, reason: error, terminal?: false, error: error}
+  end
+
+  def classify_disconnect({:socket_closed, _} = error) do
+    %{code: nil, reason: :socket_closed, terminal?: false, error: error}
+  end
+
+  def classify_disconnect({:pairing_error, :qr_timeout} = error) do
+    %{code: nil, reason: :qr_timeout, terminal?: false, error: error}
+  end
+
+  def classify_disconnect({:pairing_error, _} = error) do
+    %{code: nil, reason: :pairing_error, terminal?: false, error: error}
+  end
+
+  def classify_disconnect(error) do
+    %{code: nil, reason: :connection_error, terminal?: false, error: error}
   end
 
   @doc "Find our own push name from a `[{jid, name}]` history-sync list when `me.name` is still unset/`\"~\"`."
@@ -265,6 +390,22 @@ defmodule Amarula.Protocol.Socket.Login do
   end
 
   # --- internals ---
+
+  defp non_empty_string(str) when is_binary(str) and str != "", do: str
+  defp non_empty_string(_), do: nil
+
+  defp parse_code(str) when is_binary(str) do
+    case Integer.parse(String.trim(str)) do
+      {code, ""} -> code
+      _ -> nil
+    end
+  end
+
+  defp parse_code(_), do: nil
+
+  defp stream_error_fallback_code("conflict", "device_removed"), do: 401
+  defp stream_error_fallback_code("conflict", _type), do: 440
+  defp stream_error_fallback_code(_tag, _type), do: 500
 
   defp decode_first_frame(handshake_state, data) do
     # decode_frame/2 only ever returns {:ok, frames, noise} (single return

@@ -23,10 +23,40 @@ defmodule Amarula.Protocol.Socket.Types do
           | {:pong, term()}
           | {:frame, binary()}
 
+  @type disconnect_reason ::
+          :logged_out
+          | :replaced
+          | :forbidden
+          | :restart_required
+          | :bad_session
+          | :unavailable_service
+          | :connection_lost
+          | :connection_closed
+          | :multidevice_mismatch
+          | :stream_error
+          | :connection_failure
+          | :timeout
+          | :handshake_timeout
+          | :server_response_timeout
+          | :xml_stream_end
+          | :socket_closed
+          | :qr_timeout
+          | :pairing_error
+          | :connection_error
+
+  @type disconnect_info :: %{
+          code: integer() | nil,
+          reason: disconnect_reason(),
+          terminal?: boolean(),
+          error: term()
+        }
+
   @type connection_update :: %{
-          connection: connection_state(),
-          received_pending_notifications: boolean(),
-          qr: String.t() | nil
+          required(:connection) => connection_state(),
+          required(:received_pending_notifications) => boolean(),
+          required(:qr) => String.t() | nil,
+          optional(:reason) => disconnect_reason(),
+          optional(:last_disconnect) => disconnect_info()
         }
 
   @type socket_config :: %{

@@ -92,7 +92,10 @@ first** — it sends a `conflict`/`replaced` stream error and disconnects it
 live sessions; it gives you a flapping connection as each kicks the other off, and
 a corrupted ratchet in the crossfire. The local registry exists to stop you ever
 getting there. Treat 440 / `replaced` as "someone else took my profile," not a
-transient error to auto-reconnect through.
+transient error to auto-reconnect through — Amarula classifies `440` (`:replaced`),
+`401` (`:logged_out` / `device_removed`), and `403` (`:forbidden`) as terminal
+disconnects, stops retrying immediately, and emits `:connection_update` with
+`%{connection: :closed, reason: reason, last_disconnect: %{code: code, reason: reason, terminal?: true}}`.
 
 **Uniqueness reach = the registry's reach.** The library only uses the standard
 `Registry`/`:via` contract:

@@ -1216,4 +1216,246 @@ defmodule Amarula.ConnectionTest do
       GenServer.stop(pid)
     end
   end
+
+  describe "terminal disconnects (401/403/440 close immediately without retrying)" do
+    defp attach_telemetry(events) do
+      ref = :telemetry_test.attach_event_handlers(self(), events)
+      on_exit(fn -> :telemetry.detach(ref) end)
+      ref
+    end
+
+    test "codeless <stream:error><conflict type=\"replaced\"/></stream:error> classifies as 440/:replaced, closes, and does not retry",
+         %{config: config} do
+      ref =
+        attach_telemetry([
+          [:amarula, :stream_error, :received],
+          [:amarula, :connection, :update],
+          [:amarula, :reconnect, :scheduled]
+        ])
+
+      config = %{config | retry_delay: 10, max_retries: 5}
+      {:ok, pid} = Connection.start_link(config, parent_pid: self())
+
+      node = %Node{
+        tag: "stream:error",
+        attrs: %{},
+        content: [%Node{tag: "conflict", attrs: %{"type" => "replaced"}, content: nil}]
+      }
+
+      send(pid, {:inject_node, node})
+
+      assert_receive {:amarula, :error, {:stream_error, 440, "replaced"}}, 1000
+
+      assert_receive {:amarula, :connection_update,
+                      %{
+                        connection: :closed,
+                        reason: :replaced,
+                        last_disconnect: %{
+                          code: 440,
+                          reason: :replaced,
+                          terminal?: true,
+                          error: {:stream_error, 440, "replaced"}
+                        }
+                      }},
+                     1000
+
+      assert_receive {[:amarula, :stream_error, :received], ^ref, %{count: 1},
+                      %{code: 440, reason: :replaced}},
+                     1000
+
+      assert_receive {[:amarula, :connection, :update], ^ref, %{count: 1},
+                      %{state: :closed, reason: :replaced, code: 440}},
+                     1000
+
+      state = :sys.get_state(pid)
+      assert state.connection_state == :closed
+      assert state.retry_timer == nil
+      assert state.retry_count == 0
+      assert state.last_error == {:stream_error, 440, "replaced"}
+
+      refute_receive {[:amarula, :reconnect, :scheduled], ^ref, _, _}, 50
+      refute_receive {:amarula, :connection_update, %{connection: :connecting}}, 50
+
+      GenServer.stop(pid)
+    end
+
+    test "<stream:error><conflict type=\"device_removed\"/></stream:error> classifies as 401/:logged_out and closes without retrying",
+         %{config: config} do
+      config = %{config | retry_delay: 10, max_retries: 5}
+      {:ok, pid} = Connection.start_link(config, parent_pid: self())
+
+      node = %Node{
+        tag: "stream:error",
+        attrs: %{},
+        content: [%Node{tag: "conflict", attrs: %{"type" => "device_removed"}, content: nil}]
+      }
+
+      send(pid, {:inject_node, node})
+
+      assert_receive {:amarula, :error, {:stream_error, 401, "device_removed"}}, 1000
+
+      assert_receive {:amarula, :connection_update,
+                      %{
+                        connection: :closed,
+                        reason: :logged_out,
+                        last_disconnect: %{code: 401, reason: :logged_out, terminal?: true}
+                      }},
+                     1000
+
+      state = :sys.get_state(pid)
+      assert state.connection_state == :closed
+      assert state.retry_timer == nil
+      refute_receive {:amarula, :connection_update, %{connection: :connecting}}, 50
+
+      GenServer.stop(pid)
+    end
+
+    test "<failure reason=\"401\"/> parses integer code, closes immediately, and does not retry",
+         %{config: config} do
+      ref =
+        attach_telemetry([
+          [:amarula, :connection, :update],
+          [:amarula, :reconnect, :scheduled]
+        ])
+
+      config = %{config | retry_delay: 10, max_retries: 5}
+      {:ok, pid} = Connection.start_link(config, parent_pid: self())
+
+      send(
+        pid,
+        {:inject_node, %Node{tag: "failure", attrs: %{"reason" => "401", "location" => "rva"}}}
+      )
+
+      assert_receive {:amarula, :error, {:connection_failure, 401}}, 1000
+
+      assert_receive {:amarula, :connection_update,
+                      %{
+                        connection: :closed,
+                        reason: :logged_out,
+                        last_disconnect: %{
+                          code: 401,
+                          reason: :logged_out,
+                          terminal?: true,
+                          error: {:connection_failure, 401}
+                        }
+                      }},
+                     1000
+
+      assert_receive {[:amarula, :connection, :update], ^ref, %{count: 1},
+                      %{state: :closed, reason: :logged_out, code: 401}},
+                     1000
+
+      state = :sys.get_state(pid)
+      assert state.connection_state == :closed
+      assert state.retry_timer == nil
+      assert state.last_error == {:connection_failure, 401}
+
+      refute_receive {[:amarula, :reconnect, :scheduled], ^ref, _, _}, 50
+      refute_receive {:amarula, :connection_update, %{connection: :connecting}}, 50
+
+      GenServer.stop(pid)
+    end
+
+    test "<failure reason=\"403\"/> closes immediately with :forbidden and does not retry",
+         %{config: config} do
+      config = %{config | retry_delay: 10, max_retries: 5}
+      {:ok, pid} = Connection.start_link(config, parent_pid: self())
+
+      send(pid, {:inject_node, %Node{tag: "failure", attrs: %{"reason" => "403"}}})
+
+      assert_receive {:amarula, :error, {:connection_failure, 403}}, 1000
+
+      assert_receive {:amarula, :connection_update,
+                      %{
+                        connection: :closed,
+                        reason: :forbidden,
+                        last_disconnect: %{code: 403, reason: :forbidden, terminal?: true}
+                      }},
+                     1000
+
+      state = :sys.get_state(pid)
+      assert state.connection_state == :closed
+      assert state.retry_timer == nil
+      refute_receive {:amarula, :connection_update, %{connection: :connecting}}, 50
+
+      GenServer.stop(pid)
+    end
+
+    test "trailing xmlstreamend, ws close, and stale :reconnect after a terminal close do not reopen or retry",
+         %{config: config} do
+      config = %{config | retry_delay: 10, max_retries: 5}
+      {:ok, pid} = Connection.start_link(config, parent_pid: self())
+
+      # Terminal 440 closes the connection.
+      send(
+        pid,
+        {:inject_node,
+         %Node{
+           tag: "stream:error",
+           attrs: %{},
+           content: [%Node{tag: "conflict", attrs: %{"type" => "replaced"}, content: nil}]
+         }}
+      )
+
+      assert_receive {:amarula, :connection_update, %{connection: :closed, reason: :replaced}},
+                     1000
+
+      # Trailing frames/events from the closing server socket must be ignored.
+      send(pid, {:inject_node, %Node{tag: "xmlstreamend", attrs: %{}, content: nil}})
+      send(pid, {:ws_event, nil, {:close, :remote}})
+      send(pid, :reconnect)
+
+      assert Connection.get_connection_state(pid) == :closed
+      assert :sys.get_state(pid).retry_timer == nil
+      refute_receive {:amarula, :connection_update, _}, 50
+
+      GenServer.stop(pid)
+    end
+
+    test "terminal disconnect drains parked query_iq callers with {:error, :not_connected}",
+         %{config: config} do
+      config = Map.merge(config, %{frame_sink: self(), connection_state: :connected})
+      {:ok, pid} = Connection.start_link(config, parent_pid: self())
+
+      node = %Node{tag: "iq", attrs: %{"type" => "get"}, content: nil}
+      task = Task.async(fn -> Connection.query_iq(pid, node) end)
+      assert_receive {:frame_out, %Node{tag: "iq"}}, 1000
+
+      send(pid, {:inject_node, %Node{tag: "failure", attrs: %{"reason" => "401"}}})
+
+      assert {:error, :not_connected} = Task.await(task, 1000)
+      assert Connection.get_connection_state(pid) == :closed
+      GenServer.stop(pid)
+    end
+
+    test "transient <failure reason=\"503\"/> still schedules a reconnect and reports structured disconnect info",
+         %{config: config} do
+      config = %{config | retry_delay: 60_000, max_retries: 5}
+      {:ok, pid} = Connection.start_link(config, parent_pid: self())
+
+      send(pid, {:inject_node, %Node{tag: "failure", attrs: %{"reason" => "503"}}})
+
+      assert_receive {:amarula, :error, {:connection_failure, 503}}, 1000
+
+      assert_receive {:amarula, :connection_update,
+                      %{
+                        connection: :disconnected,
+                        reason: :unavailable_service,
+                        last_disconnect: %{
+                          code: 503,
+                          reason: :unavailable_service,
+                          terminal?: false,
+                          error: {:connection_failure, 503}
+                        }
+                      }},
+                     1000
+
+      state = :sys.get_state(pid)
+      assert state.connection_state == :disconnected
+      assert is_reference(state.retry_timer)
+      assert state.retry_count == 1
+
+      GenServer.stop(pid)
+    end
+  end
 end

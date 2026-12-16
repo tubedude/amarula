@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-12-16
+
 ### Changed
 
 - **Pinned WhatsApp Web version bumped to `2.3000.1057137051`.**
@@ -15,12 +17,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Terminal disconnects (`401`/`403`/`440`) are now classified and no longer
+  auto-retry (#103).** Codeless `<stream:error><conflict type="replaced"/></stream:error>`
+  maps to `440` (`:replaced`) and `type="device_removed"` maps to `401`
+  (`:logged_out`) instead of falling back to `500`, and numeric `<failure reason="...">`
+  codes parse as integers. On `401`/`403`/`440`, `Connection` tears down the
+  socket and timers immediately, transitions straight to `:closed` without
+  retrying, and emits structured `reason` and `last_disconnect` fields on
+  `:connection_update` (plus `reason`/`code` metadata on
+  `[:amarula, :connection, :update]` and `[:amarula, :stream_error, :received]`
+  telemetry).
 - **A handler that raises on one server node no longer crashes the connection.**
   The node is logged, skipped and acked (message/receipt/notification/call), so the
   server stops redelivering it. New `[:amarula, :node, :exception]` telemetry event.
 - **`send_media` raises on an option the media type doesn't use** (e.g. `:caption`
   on `:audio`) instead of dropping it silently. `send_album` checks every item
   before it sends anything.
+
+### Security
+
+- **`mint` updated to `1.12.1` and `hpax` to `1.1.1` in `mix.lock`**, clearing
+  nine advisories including CVE-2026-144982 (CRITICAL) and CVE-2026-140329 (HIGH).
 
 ## [0.6.2] - 2026-11-27
 
@@ -1699,7 +1716,8 @@ First public release.
   the supervision tree down and frees the profile slot). The server-side
   device-unlink now lives only in `wipe_credentials/1`.
 
-[Unreleased]: https://github.com/tubedude/amarula/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/tubedude/amarula/compare/v0.6.3...HEAD
+[0.6.3]: https://github.com/tubedude/amarula/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/tubedude/amarula/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/tubedude/amarula/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/tubedude/amarula/compare/v0.5.13...v0.6.0

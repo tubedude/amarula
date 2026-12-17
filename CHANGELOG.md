@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Connection timers can no longer fire into the wrong session.** A timer
+  cancelled after its message was queued, or left over from a socket that had
+  ended, could act on the next session: a manual `connect/2` during backoff was
+  later torn down by the old reconnect; a socket closed mid-handshake left its
+  connect timeout to kill the session that replaced it; a `disconnect/1` could
+  be undone by a queued reconnect. Every connection timer is now checked
+  against the one armed when it fires, and every way a socket ends cancels them
+  all.
+- **Closing the socket never blocks or crashes `Connection`.** It was a
+  synchronous call that could wait 5s or exit on a dying socket (e.g. on a
+  `401`); it is now asynchronous.
+- **`disconnect/1` now fails parked IQ callers** with `{:error, :not_connected}`
+  instead of leaving them to time out.
+
 ## [0.6.4] - 2026-12-17
 
 ### Added

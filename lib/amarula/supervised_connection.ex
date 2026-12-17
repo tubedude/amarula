@@ -12,7 +12,7 @@ defmodule Amarula.SupervisedConnection do
   *requires* reconnects — most notably the stream-error `515` ("restart required")
   the server sends right after first-time pairing, which the client must answer by
   tearing down the stream and re-logging-in. `Connection` drives that itself
-  (`schedule_reconnect/1` → `handle_info(:reconnect, …)`): it swaps its internal
+  (`schedule_reconnect/1` → `on_timer(:reconnect, …)`): it swaps its internal
   websocket but keeps the **same pid and the same profile registration** across the
   whole QR → `pairing_success` → 515 → re-login → `:open` sequence and every later
   socket drop. That's why the connection is supervised inside Amarula's *own*

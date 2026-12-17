@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`Amarula.Content.Media` keeps the audio `ptt` flag** (`true` voice note,
+  `false` audio file, `nil` unknown/non-audio); `new/1` accepts it (#104).
+
 ## [0.6.3] - 2026-12-16
 
 ### Changed

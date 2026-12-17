@@ -31,6 +31,20 @@ defmodule Amarula.Content.MediaTest do
       sticker = %Proto.Message.StickerMessage{directPath: "/x", mediaKey: <<1>>, mimetype: ""}
       assert %Media{mimetype: nil} = Media.from_proto(:sticker, sticker)
     end
+
+    # #104: a voice note and an audio file can share a mimetype — ptt tells them apart.
+    test "keeps the audio ptt flag: true, false, or nil when absent" do
+      audio = &%Proto.Message.AudioMessage{directPath: "/x", mimetype: "audio/ogg", ptt: &1}
+
+      assert %Media{kind: :audio, ptt: true} = Media.from_proto(:audio, audio.(true))
+      assert %Media{kind: :audio, ptt: false} = Media.from_proto(:audio, audio.(false))
+      assert %Media{kind: :audio, ptt: nil} = Media.from_proto(:audio, audio.(nil))
+    end
+
+    test "non-audio media has a nil ptt" do
+      img = %Proto.Message.ImageMessage{directPath: "/x", mediaKey: <<1>>}
+      assert %Media{ptt: nil} = Media.from_proto(:image, img)
+    end
   end
 
   describe "new/1 accepts" do
@@ -92,6 +106,19 @@ defmodule Amarula.Content.MediaTest do
     test "blank strings as absent fields" do
       assert {:ok, %Media{caption: nil, mimetype: nil}} =
                Media.new(attrs(%{caption: "", mimetype: ""}))
+    end
+  end
+
+  describe "new/1 ptt" do
+    test "accepts a boolean or absence, atom- or string-keyed" do
+      assert {:ok, %Media{ptt: true}} = Media.new(attrs(%{kind: :audio, ptt: true}))
+      assert {:ok, %Media{ptt: false}} = Media.new(attrs(%{"ptt" => false}))
+      assert {:ok, %Media{ptt: nil}} = Media.new(attrs(%{kind: :audio}))
+    end
+
+    test "rejects a non-boolean" do
+      assert {:error, {:invalid, :ptt}} = Media.new(attrs(%{kind: :audio, ptt: "true"}))
+      assert {:error, {:invalid, :ptt}} = Media.new(attrs(%{kind: :audio, ptt: 1}))
     end
   end
 

@@ -505,6 +505,44 @@ defmodule Amarula.ConnectionTest do
     end
   end
 
+  describe "one server failure schedules one reconnect (#106)" do
+    test "503 + xmlstreamend + socket close → retry_count 1, one :reconnect scheduled",
+         %{config: config} do
+      {:ok, listen} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
+      {:ok, port} = :inet.port(listen)
+      on_exit(fn -> :gen_tcp.close(listen) end)
+
+      ref = :telemetry_test.attach_event_handlers(self(), [[:amarula, :reconnect, :scheduled]])
+      on_exit(fn -> :telemetry.detach(ref) end)
+
+      config = %{
+        config
+        | wa_websocket_url: "ws://127.0.0.1:#{port}/ws",
+          retry_delay: 60_000,
+          max_retries: 5
+      }
+
+      {:ok, pid} = Connection.start_link(config, parent_pid: self())
+      :ok = GenServer.call(pid, :connect)
+      ws = :sys.get_state(pid).websocket_client
+      assert is_pid(ws)
+
+      send(pid, {:inject_node, %Node{tag: "stream:error", attrs: %{"code" => "503"}}})
+      send(pid, {:inject_node, %Node{tag: "xmlstreamend", attrs: %{}}})
+      send(pid, {:ws_event, ws, {:close, :remote}})
+
+      assert_receive {[:amarula, :reconnect, :scheduled], ^ref, %{attempt: 1}, _}, 1000
+      refute_receive {[:amarula, :reconnect, :scheduled], ^ref, _, _}, 100
+
+      state = :sys.get_state(pid)
+      assert state.retry_count == 1
+      assert state.websocket_client == nil
+      assert is_reference(state.retry_timer)
+
+      GenServer.stop(pid)
+    end
+  end
+
   describe "down-transition on a connection error" do
     test "a ws error emits :connection_update :disconnected, not just :error", %{config: config} do
       # The error paths used to emit only :error, never the :connection_update the

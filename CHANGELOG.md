@@ -7,10 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.4] - 2026-12-17
+
 ### Added
 
 - **`Amarula.Content.Media` keeps the audio `ptt` flag** (`true` voice note,
   `false` audio file, `nil` unknown/non-audio); `new/1` accepts it (#104).
+
+### Fixed
+
+- **One server failure now schedules one reconnect (#106).** A `503`
+  `stream:error`, the `<xmlstreamend/>` after it and the socket close each
+  bumped `retry_count` and left an uncancelled `:reconnect` timer, so one drop
+  burned three retries and ran three connection attempts.
 
 ## [0.6.3] - 2026-12-16
 
@@ -1721,7 +1730,8 @@ First public release.
   the supervision tree down and frees the profile slot). The server-side
   device-unlink now lives only in `wipe_credentials/1`.
 
-[Unreleased]: https://github.com/tubedude/amarula/compare/v0.6.3...HEAD
+[Unreleased]: https://github.com/tubedude/amarula/compare/v0.6.4...HEAD
+[0.6.4]: https://github.com/tubedude/amarula/compare/v0.6.3...v0.6.4
 [0.6.3]: https://github.com/tubedude/amarula/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/tubedude/amarula/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/tubedude/amarula/compare/v0.6.0...v0.6.1

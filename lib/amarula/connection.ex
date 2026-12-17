@@ -1279,7 +1279,7 @@ defmodule Amarula.Connection do
   end
 
   def handle_info(:reconnect, state) do
-    new_state = attempt_connection(state)
+    new_state = attempt_connection(%{state | retry_timer: nil})
     {:noreply, new_state}
   end
 
@@ -1656,6 +1656,19 @@ defmodule Amarula.Connection do
     new_state
   end
 
+  # One server failure often arrives as several signals: a 503 <stream:error>,
+  # then <xmlstreamend/>, then the socket close. Once a reconnect is pending the
+  # failure is already handled — don't burn retry_count or stack timers (#106).
+  defp handle_retryable_error(
+         %{connection_state: :disconnected, retry_timer: t} = state,
+         error,
+         _
+       )
+       when t != nil do
+    Logger.debug("Reconnect already pending — ignoring #{inspect(error)}")
+    state
+  end
+
   defp handle_retryable_error(state, error, disconnect) do
     # :xml_stream_end is the server ending the stream — normal after the 515
     # restart (we reconnect right after), so don't log it as an error.
@@ -1664,15 +1677,20 @@ defmodule Amarula.Connection do
       _ -> Logger.error("Connection error: #{inspect(error)}")
     end
 
-    # Cancel connection timeout timer
     if state.connection_timeout_timer do
       Process.cancel_timer(state.connection_timeout_timer)
     end
+
+    # Abandon the dying socket: drop its pid so its late close/DOWN events are
+    # ignored as stale. Kill, not close/1 — a call to a dying socket can hang or exit.
+    state = demonitor_websocket(state)
+    if state.websocket_client, do: Process.exit(state.websocket_client, :kill)
 
     new_state = %{
       state
       | connection_state: :disconnected,
         connection_timeout_timer: nil,
+        websocket_client: nil,
         last_error: error,
         retry_count: state.retry_count + 1
     }
@@ -1708,6 +1726,7 @@ defmodule Amarula.Connection do
       attempt: state.retry_count
     })
 
+    if state.retry_timer, do: Process.cancel_timer(state.retry_timer)
     retry_timer = Process.send_after(self(), :reconnect, delay)
     %{state | retry_timer: retry_timer}
   end

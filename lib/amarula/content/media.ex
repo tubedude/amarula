@@ -19,6 +19,9 @@ defmodule Amarula.Content.Media do
     * `:file_length` — size in bytes (`nil` if absent).
     * `:width` / `:height` — pixel dimensions for image/video/sticker (`nil` otherwise).
     * `:seconds` — duration for audio/video (`nil` otherwise).
+    * `:ptt` — for audio, `true` for a voice note, `false` for an audio file
+      (`nil` if WhatsApp didn't say, and for other kinds). Both can share a
+      mimetype, so use this, not `:mimetype`, to tell them apart.
     * `:file_name` — original file name for documents (`nil` otherwise).
 
   The remaining fields (`:url`, `:direct_path`, `:media_key`, `:file_sha256`,
@@ -46,6 +49,7 @@ defmodule Amarula.Content.Media do
           width: non_neg_integer() | nil,
           height: non_neg_integer() | nil,
           seconds: non_neg_integer() | nil,
+          ptt: boolean() | nil,
           file_name: String.t() | nil,
           url: String.t() | nil,
           direct_path: String.t() | nil,
@@ -63,6 +67,7 @@ defmodule Amarula.Content.Media do
     :width,
     :height,
     :seconds,
+    :ptt,
     :file_name,
     :url,
     :direct_path,
@@ -90,6 +95,7 @@ defmodule Amarula.Content.Media do
       width: Map.get(m, :width),
       height: Map.get(m, :height),
       seconds: Map.get(m, :seconds),
+      ptt: Map.get(m, :ptt),
       file_name: Map.get(m, :fileName),
       url: Map.get(m, :url),
       direct_path: Map.get(m, :directPath),
@@ -122,7 +128,7 @@ defmodule Amarula.Content.Media do
 
   Optional, validated when present: `:file_sha256` / `:file_enc_sha256` (32 bytes),
   `:file_length` / `:width` / `:height` / `:seconds` (non-negative integers),
-  `:mimetype` / `:caption` / `:file_name` (strings).
+  `:ptt` (boolean), `:mimetype` / `:caption` / `:file_name` (strings).
 
   Returns `{:ok, media}` or `{:error, {:invalid, field}}` naming the first field that
   failed — `:locator` when neither locator is present.
@@ -146,6 +152,7 @@ defmodule Amarula.Content.Media do
          {:ok, width} <- size(get(attrs, :width), :width),
          {:ok, height} <- size(get(attrs, :height), :height),
          {:ok, seconds} <- size(get(attrs, :seconds), :seconds),
+         {:ok, ptt} <- bool(get(attrs, :ptt), :ptt),
          {:ok, mimetype} <- text(get(attrs, :mimetype), :mimetype),
          {:ok, caption} <- text(get(attrs, :caption), :caption),
          {:ok, file_name} <- text(get(attrs, :file_name), :file_name),
@@ -158,6 +165,7 @@ defmodule Amarula.Content.Media do
         width: width,
         height: height,
         seconds: seconds,
+        ptt: ptt,
         file_name: file_name,
         media_key: media_key,
         file_sha256: file_sha256,
@@ -261,6 +269,9 @@ defmodule Amarula.Content.Media do
   defp size(nil, _field), do: {:ok, nil}
   defp size(size, _field) when is_integer(size) and size >= 0, do: {:ok, size}
   defp size(_value, field), do: {:error, {:invalid, field}}
+
+  defp bool(value, _field) when is_boolean(value) or is_nil(value), do: {:ok, value}
+  defp bool(_value, field), do: {:error, {:invalid, field}}
 
   defp text(nil, _field), do: {:ok, nil}
   defp text(text, _field) when is_binary(text), do: {:ok, text}

@@ -537,9 +537,110 @@ defmodule Amarula.ConnectionTest do
       state = :sys.get_state(pid)
       assert state.retry_count == 1
       assert state.websocket_client == nil
-      assert is_reference(state.retry_timer)
+      assert is_reference(state.timers.reconnect)
 
       GenServer.stop(pid)
+    end
+  end
+
+  describe "connection timers: stale fires are ignored" do
+    # Each connection timer's message carries its own ref; a fire whose ref is no
+    # longer armed (cancelled, re-armed, or from an ended session) must do nothing.
+    setup %{config: config} do
+      {:ok, listen} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
+      {:ok, port} = :inet.port(listen)
+      on_exit(fn -> :gen_tcp.close(listen) end)
+
+      config = %{
+        config
+        | wa_websocket_url: "ws://127.0.0.1:#{port}/ws",
+          retry_delay: 60_000,
+          max_retries: 5
+      }
+
+      {:ok, pid} = Connection.start_link(config, parent_pid: self())
+      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+      {:ok, pid: pid}
+    end
+
+    defp inject_503(pid),
+      do: send(pid, {:inject_node, %Node{tag: "stream:error", attrs: %{"code" => "503"}}})
+
+    test "a manual connect while a reconnect is pending cancels it", %{pid: pid} do
+      inject_503(pid)
+      assert_receive {:amarula, :connection_update, %{connection: :disconnected}}, 1000
+      old = :sys.get_state(pid).timers.reconnect
+
+      :ok = GenServer.call(pid, :connect)
+      state = :sys.get_state(pid)
+      refute Map.has_key?(state.timers, :reconnect)
+      ws = state.websocket_client
+
+      # The old reconnect's message arriving now must not tear down the new socket.
+      send(pid, {:timeout, old, :reconnect})
+      assert :sys.get_state(pid).websocket_client == ws
+    end
+
+    test "a socket closed mid-handshake leaves no connect timeout behind", %{pid: pid} do
+      :ok = GenServer.call(pid, :connect)
+      %{websocket_client: ws, timers: %{connect_timeout: ct}} = :sys.get_state(pid)
+
+      send(pid, {:ws_event, ws, {:close, :remote}})
+      assert_receive {:amarula, :connection_update, %{connection: :disconnected}}, 1000
+      assert Map.keys(:sys.get_state(pid).timers) == [:reconnect]
+
+      # Even if it was already queued, the old connect timeout is ignored.
+      send(pid, {:timeout, ct, :connect_timeout})
+      refute_receive {:amarula, :error, :timeout}, 100
+    end
+
+    test "a reconnect already queued when the user disconnects does nothing", %{pid: pid} do
+      inject_503(pid)
+      assert_receive {:amarula, :connection_update, %{connection: :disconnected}}, 1000
+      ref = :sys.get_state(pid).timers.reconnect
+
+      :ok = GenServer.call(pid, :disconnect)
+      send(pid, {:timeout, ref, :reconnect})
+
+      refute_receive {:amarula, :connection_update, %{connection: :connecting}}, 100
+      assert :sys.get_state(pid).timers == %{}
+    end
+
+    test "a terminal disconnect on an already-dead socket neither crashes nor blocks",
+         %{pid: pid} do
+      dead = spawn(fn -> :ok end)
+      ref = Process.monitor(dead)
+      assert_receive {:DOWN, ^ref, _, _, _}
+      :sys.replace_state(pid, &%{&1 | websocket_client: dead, websocket_monitor: nil})
+
+      send(pid, {:inject_node, %Node{tag: "failure", attrs: %{"reason" => "401"}}})
+
+      assert_receive {:amarula, :connection_update, %{connection: :closed}}, 1000
+      assert Process.alive?(pid)
+    end
+
+    test "disconnect while still connecting terminates the unlinked WebSockex client promptly",
+         %{pid: pid} do
+      :ok = GenServer.call(pid, :connect)
+      ws = :sys.get_state(pid).websocket_client
+      ref = Process.monitor(ws)
+
+      :ok = GenServer.call(pid, :disconnect)
+
+      assert_receive {:DOWN, ^ref, :process, ^ws, :shutdown}, 500
+      assert :sys.get_state(pid).websocket_client == nil
+      assert :sys.get_state(pid).timers == %{}
+    end
+
+    test "a re-entrant connect mid-handshake clears stale handshake_state", %{pid: pid} do
+      :ok = GenServer.call(pid, :connect)
+      :sys.replace_state(pid, &%{&1 | handshake_state: %{stale: true}})
+
+      :ok = GenServer.call(pid, :connect)
+
+      state = :sys.get_state(pid)
+      assert state.connection_state == :connecting
+      assert state.handshake_state == nil
     end
   end
 
@@ -575,7 +676,12 @@ defmodule Amarula.ConnectionTest do
     end
 
     # Drive one consumer emit through the same path the consumer sees.
-    defp drive_emit(pid), do: send(pid, {:ws_event, nil, {:close, :test}})
+    # :disconnect first, so a reconnect pending from the previous close doesn't
+    # make this close a no-op.
+    defp drive_emit(pid) do
+      :ok = GenServer.call(pid, :disconnect)
+      send(pid, {:ws_event, nil, {:close, :test}})
+    end
 
     test "set_parent re-points the sink without bouncing the connection", %{config: config} do
       {:ok, pid} = Connection.start_link(config, parent_pid: self())
@@ -651,7 +757,7 @@ defmodule Amarula.ConnectionTest do
       assert_receive {:forwarded, {:amarula, :connection_update, %{connection: :disconnected}}}
 
       # ...and the monitor self-heals off the heartbeat, so a later death is observable.
-      send(pid, :send_keep_alive)
+      fire_timer(pid, :keep_alive)
       assert :sys.get_state(pid).parent_monitor != nil
 
       GenServer.stop(pid)
@@ -1138,29 +1244,36 @@ defmodule Amarula.ConnectionTest do
   end
 
   describe "retry give-up (max_retries exhausted → :closed, no more reconnects)" do
-    test "repeated closes drive the count to the limit, then :closed, then stop reconnecting",
+    test "each failed reconnect counts once; the limit flips to :closed and stops reconnecting",
          %{config: config} do
-      # retry_count now increments on the websocket {:close, _} path (not just the
-      # error path) and is reset only in finish_login. With a tiny max_retries and a
-      # long retry_delay — so the scheduled :reconnect never fires during the test —
-      # repeated closes reach the limit and flip the connection to :closed.
-      config = %{config | max_retries: 2, retry_delay: 60_000}
+      # A listener that accepts TCP but never answers the upgrade, so each
+      # reconnect yields a live socket whose close we can send from its own pid.
+      {:ok, listen} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
+      {:ok, port} = :inet.port(listen)
+      on_exit(fn -> :gen_tcp.close(listen) end)
+
+      config = %{
+        config
+        | wa_websocket_url: "ws://127.0.0.1:#{port}/ws",
+          max_retries: 2,
+          retry_delay: 10
+      }
+
       {:ok, pid} = Connection.start_link(config, parent_pid: self())
 
-      # websocket_client is nil on a fresh start, so {:ws_event, nil, {:close, _}}
-      # is NOT treated as stale (nil == current) and counts toward give-up.
-      # Close 1: retry_count 0 -> 1 (< 2) → :disconnected + a (far-future) reconnect.
+      # Close 1 (fresh, no socket yet): retry_count 0 -> 1 → :disconnected + reconnect.
       send(pid, {:ws_event, nil, {:close, :test}})
       assert_receive {:amarula, :connection_update, %{connection: :disconnected}}
 
-      # Close 2: retry_count 1 -> 2 (not < 2) → give up → :closed.
-      send(pid, {:ws_event, nil, {:close, :test}})
-      assert_receive {:amarula, :connection_update, %{connection: :closed}}
+      # The reconnect fires; its socket closes: retry_count 1 -> 2 → give up → :closed.
+      assert_receive {:amarula, :connection_update, %{connection: :connecting}}, 1000
+      ws = :sys.get_state(pid).websocket_client
+      send(pid, {:ws_event, ws, {:close, :remote}})
+      assert_receive {:amarula, :connection_update, %{connection: :closed}}, 1000
 
-      # It stays closed and attempts no further reconnect — a reconnect would run
-      # attempt_connection and emit :connecting. The only scheduled retry timer is
-      # 60s+ out, so nothing fires in the test window.
-      assert :sys.get_state(pid).connection_state == :closed
+      state = :sys.get_state(pid)
+      assert state.connection_state == :closed
+      assert state.timers == %{}
       refute_receive {:amarula, :connection_update, %{connection: :connecting}}, 100
 
       GenServer.stop(pid)
@@ -1193,21 +1306,26 @@ defmodule Amarula.ConnectionTest do
 
       assert {:error, :not_connected} = Task.await(task, 1000)
 
-      # The 515 restart also kicks off a reconnect to the (unreachable) test URL,
-      # leaving a half-open WebSockex client. Trap exits so tearing the (linked)
-      # Connection down — its terminate/2 does a synchronous close on that doomed
-      # client — can't take the test process with it; then kill the orphaned client
-      # (Connection is already gone, so its monitor won't respawn one).
       ws = :sys.get_state(pid).websocket_client
-      Process.flag(:trap_exit, true)
+      ref = if is_pid(ws), do: Process.monitor(ws)
+      GenServer.stop(pid)
+      if ref, do: assert_receive({:DOWN, ^ref, :process, ^ws, _}, 500)
+    end
 
-      try do
-        GenServer.stop(pid, :shutdown, 1000)
-      catch
-        :exit, _ -> :ok
-      end
+    test "disconnect fails parked query_iq callers with {:error, :not_connected}",
+         %{config: config} do
+      config = Map.merge(config, %{frame_sink: self(), connection_state: :connected})
+      {:ok, pid} = Connection.start_link(config, parent_pid: self())
 
-      if is_pid(ws) and Process.alive?(ws), do: Process.exit(ws, :kill)
+      node = %Node{tag: "iq", attrs: %{"type" => "get"}, content: nil}
+      task = Task.async(fn -> Connection.query_iq(pid, node) end)
+      assert_receive {:frame_out, %Node{tag: "iq"}}, 1000
+
+      :ok = GenServer.call(pid, :disconnect)
+
+      assert {:error, :not_connected} = Task.await(task, 1000)
+      assert Connection.get_connection_state(pid) == :disconnected
+      GenServer.stop(pid)
     end
   end
 
@@ -1307,7 +1425,7 @@ defmodule Amarula.ConnectionTest do
 
       state = :sys.get_state(pid)
       assert state.connection_state == :closed
-      assert state.retry_timer == nil
+      assert state.timers == %{}
       assert state.retry_count == 0
       assert state.last_error == {:stream_error, 440, "replaced"}
 
@@ -1342,7 +1460,7 @@ defmodule Amarula.ConnectionTest do
 
       state = :sys.get_state(pid)
       assert state.connection_state == :closed
-      assert state.retry_timer == nil
+      assert state.timers == %{}
       refute_receive {:amarula, :connection_update, %{connection: :connecting}}, 50
 
       GenServer.stop(pid)
@@ -1385,7 +1503,7 @@ defmodule Amarula.ConnectionTest do
 
       state = :sys.get_state(pid)
       assert state.connection_state == :closed
-      assert state.retry_timer == nil
+      assert state.timers == %{}
       assert state.last_error == {:connection_failure, 401}
 
       refute_receive {[:amarula, :reconnect, :scheduled], ^ref, _, _}, 50
@@ -1413,7 +1531,7 @@ defmodule Amarula.ConnectionTest do
 
       state = :sys.get_state(pid)
       assert state.connection_state == :closed
-      assert state.retry_timer == nil
+      assert state.timers == %{}
       refute_receive {:amarula, :connection_update, %{connection: :connecting}}, 50
 
       GenServer.stop(pid)
@@ -1441,10 +1559,10 @@ defmodule Amarula.ConnectionTest do
       # Trailing frames/events from the closing server socket must be ignored.
       send(pid, {:inject_node, %Node{tag: "xmlstreamend", attrs: %{}, content: nil}})
       send(pid, {:ws_event, nil, {:close, :remote}})
-      send(pid, :reconnect)
+      send(pid, {:timeout, make_ref(), :reconnect})
 
       assert Connection.get_connection_state(pid) == :closed
-      assert :sys.get_state(pid).retry_timer == nil
+      assert :sys.get_state(pid).timers == %{}
       refute_receive {:amarula, :connection_update, _}, 50
 
       GenServer.stop(pid)
@@ -1490,10 +1608,18 @@ defmodule Amarula.ConnectionTest do
 
       state = :sys.get_state(pid)
       assert state.connection_state == :disconnected
-      assert is_reference(state.retry_timer)
+      assert is_reference(state.timers.reconnect)
       assert state.retry_count == 1
 
       GenServer.stop(pid)
     end
+  end
+
+  # Fire a connection timer as if it came due: arm a ref under `name` and send the
+  # message start_timer/3 would send.
+  defp fire_timer(pid, name) do
+    ref = make_ref()
+    :sys.replace_state(pid, &%{&1 | timers: Map.put(&1.timers, name, ref)})
+    send(pid, {:timeout, ref, name})
   end
 end

@@ -188,12 +188,10 @@ defmodule Amarula.Connection.Pairing do
       Enum.join([ref, noise_key_b64, identity_key_b64, adv_b64, platform_id], ",")
   end
 
-  @doc "QR rotation delay in ms: initial ref uses `config[:qr_timeout]` (default 60s), subsequent refs use 20s."
-  @spec qr_refresh_delay(map(), term()) :: pos_integer()
-  def qr_refresh_delay(config, qr_timer) do
-    base = Map.get(config, :qr_timeout) || 60_000
-    if qr_timer == nil, do: base, else: 20_000
-  end
+  @doc "QR rotation delay in ms: the first ref uses `config[:qr_timeout]` (default 60s), later refs 20s."
+  @spec qr_refresh_delay(map(), boolean()) :: pos_integer()
+  def qr_refresh_delay(config, true = _first?), do: Map.get(config, :qr_timeout) || 60_000
+  def qr_refresh_delay(_config, false = _first?), do: 20_000
 
   @doc "True when a `companion_reg_refresh` notification asks us to rotate the QR `adv_secret_key`."
   @spec rotate_qr_adv_secret?(Node.t()) :: boolean()

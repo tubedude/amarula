@@ -110,27 +110,23 @@ defmodule Amarula.Connection do
     :retry_count,
     :max_retries,
     :retry_delay,
-    :retry_timer,
     :parent_pid,
     :parent_monitor,
     :instance_id,
-    :connection_timeout_timer,
     :last_error,
     :auth_creds,
     :handshake_state,
     :noise_state,
-    :keep_alive_timer,
     :app_state_backoff_until,
     :last_recv_time,
     :message_counter,
     :message_tag_prefix,
     :message_epoch,
     :waiting_for_server_response,
-    :server_response_timeout_timer,
     :qr_refs,
     :qr_ref,
-    :qr_timer,
     :task_supervisor,
+    timers: %{},
     pending_iqs: %{},
     msg_retry_counts: %{},
     pending_sends: %{},
@@ -155,6 +151,11 @@ defmodule Amarula.Connection do
   """
   @type sink :: pid() | atom() | {:via, module(), term()} | {atom(), node()} | nil
 
+  @typedoc "A connection-level timer — see `arm_timer/3`."
+  @type timer :: :reconnect | :connect_timeout | :keep_alive | :server_response | :next_qr
+
+  @timers [:reconnect, :connect_timeout, :keep_alive, :server_response, :next_qr]
+
   @type t :: %__MODULE__{
           websocket_client: pid() | nil,
           websocket_monitor: reference() | nil,
@@ -163,26 +164,22 @@ defmodule Amarula.Connection do
           retry_count: non_neg_integer(),
           max_retries: non_neg_integer(),
           retry_delay: non_neg_integer(),
-          retry_timer: reference() | nil,
           parent_pid: sink(),
           parent_monitor: reference() | nil,
           instance_id: reference() | nil,
-          connection_timeout_timer: reference() | nil,
           last_error: term() | nil,
           auth_creds: AuthUtils.auth_creds() | nil,
           handshake_state: ConnectionValidator.handshake_state() | nil,
           noise_state: NoiseHandler.noise_state() | nil,
-          keep_alive_timer: reference() | nil,
           app_state_backoff_until: integer() | nil,
           last_recv_time: non_neg_integer() | nil,
           message_counter: non_neg_integer(),
           message_tag_prefix: String.t(),
           message_epoch: non_neg_integer(),
           waiting_for_server_response: boolean(),
-          server_response_timeout_timer: reference() | nil,
           qr_refs: [String.t()],
           qr_ref: String.t() | nil,
-          qr_timer: reference() | nil,
+          timers: %{optional(timer()) => reference()},
           # Connection-owned Task.Supervisor (started linked in init) running the
           # off-process work — media prep and history-sync downloads. Linked, so it
           # dies with Connection and takes its in-flight tasks with it; nil only for
@@ -657,28 +654,23 @@ defmodule Amarula.Connection do
       retry_count: 0,
       max_retries: config.max_retries || 5,
       retry_delay: config.retry_delay || 1000,
-      retry_timer: nil,
       parent_pid: parent_pid,
       # Watch the sink so a dead consumer is observable (telemetry) instead of a
       # silent send into the void; a raw-pid sink is also cleared on its :DOWN.
       parent_monitor: monitor_sink(parent_pid),
       instance_id: instance_id,
-      connection_timeout_timer: nil,
       last_error: nil,
       auth_creds: auth_creds,
       handshake_state: nil,
       noise_state: nil,
-      keep_alive_timer: nil,
       app_state_backoff_until: nil,
       last_recv_time: nil,
       message_counter: 0,
       message_tag_prefix: generate_message_tag_prefix(),
       message_epoch: 1,
       waiting_for_server_response: false,
-      server_response_timeout_timer: nil,
       qr_refs: [],
       qr_ref: nil,
-      qr_timer: nil,
       task_supervisor: task_supervisor
     }
 
@@ -760,8 +752,7 @@ defmodule Amarula.Connection do
 
   @impl GenServer
   def handle_call(:disconnect, _from, state) do
-    new_state = disconnect_websocket(state)
-    {:reply, :ok, new_state}
+    {:reply, :ok, %{teardown_connection(state) | connection_state: :disconnected}}
   end
 
   @impl GenServer
@@ -829,7 +820,7 @@ defmodule Amarula.Connection do
       "Wiped credentials for #{inspect(profile(state))}: companion removed, storage #{inspect(result)}"
     )
 
-    {:reply, result, disconnect_websocket(state)}
+    {:reply, result, %{teardown_connection(state) | connection_state: :disconnected}}
   end
 
   @impl GenServer
@@ -1106,34 +1097,17 @@ defmodule Amarula.Connection do
     {:noreply, state}
   end
 
+  def handle_info({:ws_event, _ws_pid, {:close, _data}}, %{timers: %{reconnect: _}} = state) do
+    Logger.debug("Ignoring WebSocket close event while a reconnect is pending")
+    {:noreply, state}
+  end
+
+  # The server closed the socket: a retryable loss, counted toward backoff/give-up
+  # like an error, but not reported as an :error event.
   def handle_info({:ws_event, _ws_pid, {:close, data}}, state) do
     Logger.debug("WebSocket connection closed: #{inspect(data)}")
-    disconnect = Login.classify_disconnect({:socket_closed, data})
-
-    # Drop the pid so further events from this socket are ignored as stale.
-    # Count the close toward backoff/give-up like the error path does.
-    new_state = %{
-      state
-      | connection_state: :disconnected,
-        websocket_client: nil,
-        retry_count: state.retry_count + 1
-    }
-
-    # Emit connection update event
-    emit_connection_update(new_state, :disconnected, disconnect)
-
-    # Attempt reconnection if not manually disconnected
-    new_state =
-      if new_state.retry_count < new_state.max_retries do
-        schedule_reconnect(new_state)
-      else
-        Logger.error("Max retry attempts reached, giving up")
-        updated = %{teardown_connection(new_state) | connection_state: :closed}
-        emit_connection_update(updated, :closed, disconnect)
-        updated
-      end
-
-    {:noreply, new_state}
+    error = {:socket_closed, data}
+    {:noreply, lose_socket(state, error, Login.classify_disconnect(error))}
   end
 
   @impl GenServer
@@ -1263,59 +1237,18 @@ defmodule Amarula.Connection do
     end
   end
 
+  # A connection-level timer fired (see arm_timer/3). It acts only if its ref is
+  # still the one armed under that name; a timer cancelled or re-armed after its
+  # message was already queued is stale and ignored.
   @impl GenServer
-  def handle_info(:next_qr, %{connection_state: :closed} = state) do
-    {:noreply, state}
-  end
+  def handle_info({:timeout, ref, name}, state) when name in @timers do
+    case state.timers do
+      %{^name => ^ref} ->
+        {:noreply, on_timer(name, %{state | timers: Map.delete(state.timers, name)})}
 
-  def handle_info(:next_qr, state) do
-    {:noreply, emit_next_qr(state)}
-  end
-
-  @impl GenServer
-  def handle_info(:reconnect, %{connection_state: :closed} = state) do
-    Logger.debug("Ignoring stale :reconnect timer on already-closed connection")
-    {:noreply, state}
-  end
-
-  def handle_info(:reconnect, state) do
-    new_state = attempt_connection(%{state | retry_timer: nil})
-    {:noreply, new_state}
-  end
-
-  @impl GenServer
-  def handle_info(:connection_timeout, %{connection_state: :closed} = state) do
-    {:noreply, state}
-  end
-
-  def handle_info(:connection_timeout, state) do
-    Logger.error("Connection timeout")
-
-    new_state = handle_connection_error(state, :timeout)
-    {:noreply, new_state}
-  end
-
-  @impl GenServer
-  def handle_info(:handshake_timeout, %{connection_state: :closed} = state) do
-    {:noreply, state}
-  end
-
-  def handle_info(:handshake_timeout, state) do
-    Logger.error("Handshake timeout")
-
-    new_state = handle_connection_error(state, :handshake_timeout)
-    {:noreply, new_state}
-  end
-
-  # Handle server response timeout
-  @impl GenServer
-  def handle_info(:server_response_timeout, state) do
-    if state.waiting_for_server_response do
-      Logger.warning("Server response timeout - no response received after passive IQ")
-      new_state = handle_connection_error(state, :server_response_timeout)
-      {:noreply, new_state}
-    else
-      {:noreply, state}
+      _ ->
+        Logger.debug("Ignoring stale #{name} timer")
+        {:noreply, state}
     end
   end
 
@@ -1447,14 +1380,72 @@ defmodule Amarula.Connection do
     end
   end
 
-  # Handle keep-alive messages
-  # This matches Baileys startKeepAliveRequest() behavior exactly
+  # Catch-all: this process owns a socket and is long-lived — an unexpected
+  # message must not crash the whole per-connection tree.
   @impl GenServer
-  def handle_info(:send_keep_alive, %{connection_state: :closed} = state) do
+  def handle_info(msg, state) do
+    Logger.debug("Ignoring unexpected message: #{inspect(msg)}")
     {:noreply, state}
   end
 
-  def handle_info(:send_keep_alive, state) do
+  @impl GenServer
+  def terminate(reason, state) do
+    Logger.info("Connection manager terminating: #{inspect(reason)}")
+
+    state |> cancel_all_timers() |> close_socket()
+    :ok
+  end
+
+  # --- Connection-level timers ---------------------------------------------
+  #
+  # Every timer that belongs to the connection (not to one IQ or message) lives in
+  # `state.timers`, keyed by name. Each is armed with `:erlang.start_timer/3`, so
+  # its message carries its own ref — `{:timeout, ref, name}` — and the handler acts
+  # only if that ref is still armed. That makes cancel race-free: a timer whose
+  # message was already queued when it was cancelled or re-armed is ignored, rather
+  # than acting on whatever session is current when it arrives.
+  #
+  # Ownership is simple: `teardown_connection/1` (every way a socket ends) cancels
+  # them all, `attempt_connection/1` starts from none, and arming a name replaces
+  # any timer already under it.
+
+  defp arm_timer(state, name, ms) when name in @timers do
+    state = cancel_timer(state, name)
+    %{state | timers: Map.put(state.timers, name, :erlang.start_timer(ms, self(), name))}
+  end
+
+  defp cancel_timer(state, name) do
+    {ref, timers} = Map.pop(state.timers, name)
+    if ref, do: :erlang.cancel_timer(ref)
+    %{state | timers: timers}
+  end
+
+  defp cancel_all_timers(state) do
+    Enum.each(state.timers, fn {_name, ref} -> :erlang.cancel_timer(ref) end)
+    %{state | timers: %{}}
+  end
+
+  defp on_timer(:reconnect, state), do: attempt_connection(state)
+
+  defp on_timer(:connect_timeout, state) do
+    Logger.error("Connection timeout")
+    handle_connection_error(state, :timeout)
+  end
+
+  defp on_timer(:server_response, state) do
+    if state.waiting_for_server_response do
+      Logger.warning("Server response timeout - no response received after passive IQ")
+      handle_connection_error(state, :server_response_timeout)
+    else
+      state
+    end
+  end
+
+  defp on_timer(:next_qr, state), do: emit_next_qr(state, false)
+
+  # Keep-alive (Baileys startKeepAliveRequest): declare the link lost if the
+  # server has been silent too long, otherwise ping and re-arm.
+  defp on_timer(:keep_alive, state) do
     # Self-heal the sink monitor off the existing heartbeat: a name sink that was
     # unheld when attached (or when its holder last died) delivers via per-event
     # re-resolution but carries no monitor, so a later death would emit no
@@ -1473,54 +1464,21 @@ defmodule Amarula.Connection do
     if time_diff > keep_alive_interval + 5000 do
       # Connection lost - close connection
       Logger.error("Connection was lost - no response for #{time_diff}ms")
-      new_state = handle_connection_error(state, :connection_lost)
-      {:noreply, new_state}
+      handle_connection_error(state, :connection_lost)
     else
       # Connection is alive - send WA XML ping
       # Send pings even during pairing phase (matches Baileys behavior)
       case state.connection_state do
         :connected ->
-          new_state = send_ping_message(state)
-          # Schedule next ping
-          timer = Process.send_after(self(), :send_keep_alive, keep_alive_interval)
-          {:noreply, %{new_state | keep_alive_timer: timer}}
+          state |> send_ping_message() |> arm_timer(:keep_alive, keep_alive_interval)
 
         _ ->
           Logger.warning(
             "Keep alive called when connection not open (state: #{state.connection_state})"
           )
 
-          {:noreply, state}
+          state
       end
-    end
-  end
-
-  # Catch-all: this process owns a socket and is long-lived — an unexpected
-  # message must not crash the whole per-connection tree.
-  @impl GenServer
-  def handle_info(msg, state) do
-    Logger.debug("Ignoring unexpected message: #{inspect(msg)}")
-    {:noreply, state}
-  end
-
-  @impl GenServer
-  def terminate(reason, state) do
-    Logger.info("Connection manager terminating: #{inspect(reason)}")
-
-    # Clean up timers
-    for timer <- [
-          state.retry_timer,
-          state.connection_timeout_timer,
-          state.keep_alive_timer,
-          state.qr_timer,
-          state.server_response_timeout_timer
-        ],
-        timer,
-        do: Process.cancel_timer(timer)
-
-    # Disconnect WebSocket
-    if state.websocket_client do
-      WebSocketClient.close(state.websocket_client)
     end
   end
 
@@ -1529,17 +1487,13 @@ defmodule Amarula.Connection do
   defp attempt_connection(state) do
     Logger.debug("Attempting WebSocket connection (attempt #{state.retry_count + 1})")
 
-    # A re-entrant connect (e.g. :connect while still :connecting) must not
-    # orphan the previous client — tear it down before starting a new one.
-    state = if state.websocket_client, do: disconnect_websocket(state), else: state
-
-    new_state = %{state | connection_state: :connecting}
-
-    # Start connection timeout timer
-    timeout_timer =
-      Process.send_after(self(), :connection_timeout, state.config.connect_timeout_ms)
-
-    new_state = %{new_state | connection_timeout_timer: timeout_timer}
+    # Every attempt starts from a clean teardown: a re-entrant connect
+    # (:connect while :connecting, or while a reconnect is pending) must neither
+    # orphan the previous client nor carry its timers or handshake state into
+    # this session.
+    new_state =
+      %{teardown_connection(state) | connection_state: :connecting}
+      |> arm_timer(:connect_timeout, state.config.connect_timeout_ms || 30_000)
 
     # Emit connecting event
     emit_connection_update(new_state, :connecting)
@@ -1567,7 +1521,6 @@ defmodule Amarula.Connection do
         # the link doesn't orphan it. (Unlinking only the websocket keeps
         # Connection's own parent/supervisor behaviour unchanged — unlike
         # trap_exit, which would also tie us to the parent's lifecycle.)
-        new_state = demonitor_websocket(new_state)
         Process.unlink(websocket_pid)
         ref = Process.monitor(websocket_pid)
 
@@ -1599,29 +1552,27 @@ defmodule Amarula.Connection do
     %{state | websocket_monitor: nil}
   end
 
-  defp disconnect_websocket(state) do
+  # Let go of the current socket: stop watching it, ask it to close (async — it
+  # may already be dying), and drop its pid so its late events are ignored as
+  # stale. Never blocks on the socket.
+  #
+  # Pre-open sockets (connecting, no handshake yet) are likely blocked inside
+  # WebSockex's `open_loop`, which does not process cast messages; exit them
+  # directly so the unlinked client and its connect Task don't linger for up to
+  # `socket_connect_timeout + 5s`. Once open, use `WebSocketClient.close/1` so
+  # frames sent before it flush and close code 1000 goes out cleanly.
+  defp close_socket(%{websocket_client: nil} = state), do: demonitor_websocket(state)
+
+  defp close_socket(%{websocket_client: ws} = state) do
     state = demonitor_websocket(state)
 
-    if state.websocket_client do
-      WebSocketClient.close(state.websocket_client)
+    if state.connection_state == :connecting and is_nil(state.handshake_state) do
+      Process.exit(ws, :shutdown)
+    else
+      WebSocketClient.close(ws)
     end
 
-    # Cancel timers
-    if state.retry_timer do
-      Process.cancel_timer(state.retry_timer)
-    end
-
-    if state.connection_timeout_timer do
-      Process.cancel_timer(state.connection_timeout_timer)
-    end
-
-    %{
-      state
-      | websocket_client: nil,
-        connection_state: :disconnected,
-        retry_timer: nil,
-        connection_timeout_timer: nil
-    }
+    %{state | websocket_client: nil}
   end
 
   defp handle_connection_error(state, error) do
@@ -1658,13 +1609,8 @@ defmodule Amarula.Connection do
 
   # One server failure often arrives as several signals: a 503 <stream:error>,
   # then <xmlstreamend/>, then the socket close. Once a reconnect is pending the
-  # failure is already handled — don't burn retry_count or stack timers (#106).
-  defp handle_retryable_error(
-         %{connection_state: :disconnected, retry_timer: t} = state,
-         error,
-         _
-       )
-       when t != nil do
+  # failure is already handled — don't burn retry_count or stack reconnects (#106).
+  defp handle_retryable_error(%{timers: %{reconnect: _}} = state, error, _disconnect) do
     Logger.debug("Reconnect already pending — ignoring #{inspect(error)}")
     state
   end
@@ -1677,43 +1623,32 @@ defmodule Amarula.Connection do
       _ -> Logger.error("Connection error: #{inspect(error)}")
     end
 
-    if state.connection_timeout_timer do
-      Process.cancel_timer(state.connection_timeout_timer)
-    end
+    emit_event(state, :error, error)
+    lose_socket(state, error, disconnect)
+  end
 
-    # Abandon the dying socket: drop its pid so its late close/DOWN events are
-    # ignored as stale. Kill, not close/1 — a call to a dying socket can hang or exit.
-    state = demonitor_websocket(state)
-    if state.websocket_client, do: Process.exit(state.websocket_client, :kill)
-
-    new_state = %{
-      state
+  # The socket is gone and the cause is retryable: tear the session down, count
+  # the failure, and reconnect with backoff — or give up at max_retries. Then
+  # announce the resulting state (:disconnected, or :closed once retries are
+  # exhausted), so a consumer tracking connection state sees the drop.
+  defp lose_socket(state, error, disconnect) do
+    state = %{
+      teardown_connection(state)
       | connection_state: :disconnected,
-        connection_timeout_timer: nil,
-        websocket_client: nil,
         last_error: error,
         retry_count: state.retry_count + 1
     }
 
-    # Emit error event
-    emit_event(new_state, :error, error)
-
-    # Schedule reconnection if within retry limit
-    new_state =
-      if new_state.retry_count < new_state.max_retries do
-        schedule_reconnect(new_state)
+    state =
+      if state.retry_count < state.max_retries do
+        schedule_reconnect(state)
       else
         Logger.error("Max retry attempts reached, giving up")
-        %{teardown_connection(new_state) | connection_state: :closed}
+        %{state | connection_state: :closed}
       end
 
-    # Announce the down-transition. Previously the error paths emitted only
-    # :error, never the :connection_update the clean-close path emits — so a
-    # consumer tracking connection state never saw the drop and its UI went stale
-    # on the last "open". Emit the resulting state (:disconnected, or :closed once
-    # retries are exhausted).
-    emit_connection_update(new_state, new_state.connection_state, disconnect)
-    new_state
+    emit_connection_update(state, state.connection_state, disconnect)
+    state
   end
 
   defp schedule_reconnect(state) do
@@ -1726,9 +1661,7 @@ defmodule Amarula.Connection do
       attempt: state.retry_count
     })
 
-    if state.retry_timer, do: Process.cancel_timer(state.retry_timer)
-    retry_timer = Process.send_after(self(), :reconnect, delay)
-    %{state | retry_timer: retry_timer}
+    arm_timer(state, :reconnect, delay)
   end
 
   defp calculate_retry_delay(retry_count, base_delay) do
@@ -1985,11 +1918,6 @@ defmodule Amarula.Connection do
   defp complete_handshake(state, final_noise_state_from_frame) do
     Logger.debug("Handshake completed successfully!")
 
-    # Cancel connection timeout timer since handshake is complete
-    if state.connection_timeout_timer do
-      Process.cancel_timer(state.connection_timeout_timer)
-    end
-
     # Use the noise state after encoding ClientFinish frame and transition to transport phase
     noise_state = Login.complete(final_noise_state_from_frame)
 
@@ -2002,11 +1930,11 @@ defmodule Amarula.Connection do
           handshake_state: nil,
           noise_state: noise_state,
           last_recv_time: System.monotonic_time(:millisecond),
-          waiting_for_server_response: true,
-          connection_timeout_timer: nil
+          waiting_for_server_response: true
       }
+      |> cancel_timer(:connect_timeout)
       |> start_keep_alive_timer()
-      |> start_server_response_timeout()
+      |> arm_timer(:server_response, 15_000)
       |> emit_to_subscribers(:connection_update, %{
         connection: :connecting,
         received_pending_notifications: false,
@@ -2824,23 +2752,17 @@ defmodule Amarula.Connection do
     end
   end
 
-  # Cancel timers, drain parked callers, and tear down the current websocket.
-  # Shared by 515 in-process restarts, terminal disconnects, and retry give-up.
+  # End the current session: cancel every connection timer, drain parked callers,
+  # and let go of the socket. Every way a socket ends runs this — retryable loss,
+  # 515 restart, terminal disconnect, give-up, manual disconnect.
   defp teardown_connection(state) do
-    if state.keep_alive_timer do
-      Process.cancel_timer(state.keep_alive_timer)
-    end
-
     state
+    |> cancel_all_timers()
     |> clear_server_response_waiting()
     |> fail_pending_iqs(:not_connected)
     |> fail_pending_media_retries(:not_connected)
-    |> disconnect_websocket()
-    |> Map.merge(%{
-      noise_state: nil,
-      handshake_state: nil,
-      keep_alive_timer: nil
-    })
+    |> close_socket()
+    |> Map.merge(%{noise_state: nil, handshake_state: nil})
   end
 
   # Tear down the current socket and reconnect immediately, keeping auth creds.
@@ -2888,13 +2810,7 @@ defmodule Amarula.Connection do
 
     # Cancel the server response timeout timer - we're now waiting for user action (QR scan),
     # not server action. The user can take as long as they need.
-    state =
-      if state.server_response_timeout_timer do
-        Process.cancel_timer(state.server_response_timeout_timer)
-        %{state | server_response_timeout_timer: nil}
-      else
-        state
-      end
+    state = cancel_timer(state, :server_response)
 
     # NOTE: Do NOT clear waiting_for_server_response here!
     # We're still waiting for the user to scan the QR code and pair-success to arrive.
@@ -2910,21 +2826,19 @@ defmodule Amarula.Connection do
         state
 
       refs ->
-        emit_next_qr(%{state | qr_refs: refs})
+        emit_next_qr(%{state | qr_refs: refs}, true)
     end
   end
 
   # Emit the next QR ref and schedule the following one. The first QR lives for
   # qr_timeout (default 60s), subsequent refs for a shorter window (20s), matching
   # Baileys. When refs run out the pairing window has expired.
-  defp emit_next_qr(%{qr_refs: []} = state) do
+  defp emit_next_qr(%{qr_refs: []} = state, _first?) do
     Logger.warning("QR refs exhausted — pairing window expired")
     handle_connection_error(state, {:pairing_error, :qr_timeout})
   end
 
-  defp emit_next_qr(%{qr_refs: [ref | rest]} = state) do
-    if state.qr_timer, do: Process.cancel_timer(state.qr_timer)
-
+  defp emit_next_qr(%{qr_refs: [ref | rest]} = state, first?) do
     qr = Pairing.generate_qr_code(ref, state.auth_creds, state.config)
 
     emit_to_subscribers(state, :connection_update, %{
@@ -2936,11 +2850,9 @@ defmodule Amarula.Connection do
     state = %{state | qr_refs: rest, qr_ref: ref}
 
     if rest == [] do
-      %{state | qr_timer: nil}
+      cancel_timer(state, :next_qr)
     else
-      delay = Pairing.qr_refresh_delay(state.config, state.qr_timer)
-      timer = Process.send_after(self(), :next_qr, delay)
-      %{state | qr_timer: timer}
+      arm_timer(state, :next_qr, Pairing.qr_refresh_delay(state.config, first?))
     end
   end
 
@@ -3126,29 +3038,11 @@ defmodule Amarula.Connection do
     emit_to_subscribers(state, :pairing_code, %{code: code})
   end
 
-  defp start_server_response_timeout(state) do
-    timer = Process.send_after(self(), :server_response_timeout, 15_000)
-    %{state | server_response_timeout_timer: timer}
-  end
-
+  # The server has responded (pair-success / success): stop waiting and stop
+  # QR cycling.
   defp clear_server_response_waiting(state) do
-    if state.server_response_timeout_timer do
-      Process.cancel_timer(state.server_response_timeout_timer)
-    end
-
-    # Stop QR cycling — the server has responded (pair-success / success)
-    if state.qr_timer do
-      Process.cancel_timer(state.qr_timer)
-    end
-
-    %{
-      state
-      | waiting_for_server_response: false,
-        server_response_timeout_timer: nil,
-        qr_refs: [],
-        qr_ref: nil,
-        qr_timer: nil
-    }
+    state = state |> cancel_timer(:server_response) |> cancel_timer(:next_qr)
+    %{state | waiting_for_server_response: false, qr_refs: [], qr_ref: nil}
   end
 
   defp send_passive_iq(state, tag) do
@@ -3210,14 +3104,9 @@ defmodule Amarula.Connection do
     send_tracked_iq(state, Login.digest_iq(), :digest)
   end
 
+  # First ping goes out one interval after the handshake, not immediately.
   defp start_keep_alive_timer(state) do
-    # Start keep-alive timer to send periodic ping messages
-    # NO immediate ping after handshake - first ping sent after keep_alive_interval_ms
-    # Cancel any timer from a previous (re)connect so ping loops don't multiply.
-    if state.keep_alive_timer, do: Process.cancel_timer(state.keep_alive_timer)
-    keep_alive_interval = state.config.keep_alive_interval_ms || 30_000
-    timer = Process.send_after(self(), :send_keep_alive, keep_alive_interval)
-    %{state | keep_alive_timer: timer}
+    arm_timer(state, :keep_alive, state.config.keep_alive_interval_ms || 30_000)
   end
 
   defp send_ping_message(state) do

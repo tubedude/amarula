@@ -92,7 +92,7 @@ defmodule Amarula.Protocol.Socket.LinkCodePairingTest do
       after_refresh = :sys.get_state(pid)
       assert after_refresh.qr_refs == ["REF2"]
       assert after_refresh.qr_ref == "REF1"
-      assert after_refresh.qr_timer == before.qr_timer
+      assert after_refresh.timers == before.timers
       assert after_refresh.auth_creds.adv_secret_key == refreshed_secret
 
       assert {:ok, persisted_creds} =
@@ -124,7 +124,7 @@ defmodule Amarula.Protocol.Socket.LinkCodePairingTest do
       after_refresh = :sys.get_state(pid)
       assert after_refresh.qr_refs == before.qr_refs
       assert after_refresh.qr_ref == before.qr_ref
-      assert after_refresh.qr_timer == before.qr_timer
+      assert after_refresh.timers == before.timers
       assert after_refresh.auth_creds.adv_secret_key == before.auth_creds.adv_secret_key
     end
 

@@ -128,11 +128,12 @@ defmodule Amarula.Protocol.Socket.WebSocketClient do
   end
 
   @doc """
-  Closes the WebSocket connection.
+  Asks the socket to close (code 1000). Asynchronous: returns `:ok` at once, even
+  if the socket is already dead. Frames sent before it still go out first.
   """
   @impl Types
   def close(pid \\ __MODULE__) do
-    GenServer.call(pid, :close)
+    WebSockex.cast(pid, :close)
   end
 
   @doc """
@@ -205,20 +206,16 @@ defmodule Amarula.Protocol.Socket.WebSocketClient do
   end
 
   @impl WebSockex
-  def handle_info({:"$gen_call", from, :close}, state) do
-    # Request graceful WebSocket closure using WebSockex's close mechanism
-    # Close code 1000 = normal closure
-    GenServer.reply(from, :ok)
-    {:close, {1000, "Client requested close"}, state}
-  end
-
-  @impl WebSockex
   def handle_info(message, state) do
     Logger.debug("Received unexpected message: #{inspect(message)}")
     {:ok, state}
   end
 
   @impl WebSockex
+  def handle_cast(:close, state) do
+    {:close, {1000, "Client requested close"}, state}
+  end
+
   def handle_cast(message, state) do
     Logger.debug("Received cast message: #{inspect(message)}")
     {:ok, state}

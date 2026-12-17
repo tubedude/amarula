@@ -237,6 +237,9 @@ lazily:
 {:ok, bytes} = Amarula.download_media(msg)   # {:error, :bad_mac | :bad_file_hash} on integrity failure
 ```
 
+A voice note is `%Amarula.Content.Media{kind: :audio, ptt: true}`; an audio file has
+`ptt: false`. Check `ptt`, not `mimetype` — both can be `audio/ogg`.
+
 `download_media/1` never raises, and only ever fetches from `*.whatsapp.net`. If you
 **stored** a descriptor or rebuilt one from your own metadata, rehydrate it with
 `Amarula.Content.Media.new/1` (atom or string keys) instead of `struct/2` — it validates

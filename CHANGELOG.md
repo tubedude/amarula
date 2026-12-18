@@ -7,21 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.5] - 2026-12-18
+
 ### Fixed
 
-- **Connection timers can no longer fire into the wrong session.** A timer
-  cancelled after its message was queued, or left over from a socket that had
-  ended, could act on the next session: a manual `connect/2` during backoff was
-  later torn down by the old reconnect; a socket closed mid-handshake left its
-  connect timeout to kill the session that replaced it; a `disconnect/1` could
-  be undone by a queued reconnect. Every connection timer is now checked
-  against the one armed when it fires, and every way a socket ends cancels them
-  all.
-- **Closing the socket never blocks or crashes `Connection`.** It was a
-  synchronous call that could wait 5s or exit on a dying socket (e.g. on a
-  `401`); it is now asynchronous.
+- **Connection timers can no longer fire into the wrong session (#110).** A
+  timer cancelled after its message was queued, or left over from a socket that
+  had ended, could act on the next session: a manual `connect/2` during backoff
+  was later torn down by the old reconnect; a socket closed mid-handshake left
+  its connect timeout to kill the session that replaced it; a `disconnect/1`
+  could be undone by a queued reconnect; a re-entrant `connect/2` mid-handshake
+  kept stale handshake state. Every connection timer is now checked against the
+  one armed when it fires, and every session teardown and fresh connection
+  attempt clears all timers and handshake state.
+- **Closing the socket never blocks, crashes `Connection`, or orphans pre-open
+  clients (#110).** Closing was a synchronous call that could wait 5s or exit on
+  a dying socket (e.g. on a `401`); it is now asynchronous for open sockets, and
+  unlinked pre-open clients are exited immediately instead of lingering until
+  connect timeout.
 - **`disconnect/1` now fails parked IQ callers** with `{:error, :not_connected}`
-  instead of leaving them to time out.
+  instead of leaving them to time out (#110).
 
 ## [0.6.4] - 2026-12-17
 
@@ -1746,7 +1751,8 @@ First public release.
   the supervision tree down and frees the profile slot). The server-side
   device-unlink now lives only in `wipe_credentials/1`.
 
-[Unreleased]: https://github.com/tubedude/amarula/compare/v0.6.4...HEAD
+[Unreleased]: https://github.com/tubedude/amarula/compare/v0.6.5...HEAD
+[0.6.5]: https://github.com/tubedude/amarula/compare/v0.6.4...v0.6.5
 [0.6.4]: https://github.com/tubedude/amarula/compare/v0.6.3...v0.6.4
 [0.6.3]: https://github.com/tubedude/amarula/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/tubedude/amarula/compare/v0.6.1...v0.6.2

@@ -63,6 +63,8 @@ defmodule Amarula.Connection do
   @nack_unhandled_error 500
   # Baileys maxMsgRetryCount default — cap on retry-resends per message.
   @max_msg_retry_count 5
+  # A "send:" retry count is forgotten after the retry-cache window (#113).
+  @send_retry_ttl_ms 5 * 60 * 1000
 
   # How long to wait for an IQ reply before failing the waiting caller.
   @iq_timeout_ms 20_000
@@ -1258,6 +1260,12 @@ defmodule Amarula.Connection do
     {:noreply, handle_iq_timeout(state, id)}
   end
 
+  # Drop an outbound retry count once its window has passed (see bump_retry/2).
+  @impl GenServer
+  def handle_info({:forget_send_retry, key}, state) do
+    {:noreply, %{state | msg_retry_counts: Map.delete(state.msg_retry_counts, key)}}
+  end
+
   # The phone never answered our media-retry receipt within the window — fail the
   # parked caller so retry_media/2 returns instead of hanging to its call timeout.
   @impl GenServer
@@ -2331,6 +2339,12 @@ defmodule Amarula.Connection do
 
   defp bump_retry(state, msg_id) do
     key = "send:" <> msg_id
+
+    # Only this timer deletes a "send:" key; another delete would let a stale
+    # timer cut a newer window short.
+    unless Map.has_key?(state.msg_retry_counts, key),
+      do: Process.send_after(self(), {:forget_send_retry, key}, @send_retry_ttl_ms)
+
     %{state | msg_retry_counts: Map.update(state.msg_retry_counts, key, 1, &(&1 + 1))}
   end
 

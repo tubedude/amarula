@@ -295,6 +295,15 @@ defmodule Amarula.Protocol.Socket.ReceiveFlowTest do
       assert_receive {[:amarula, :retry, :received], ^ref, %{count: 1}, _meta}
     end
 
+    test "the outbound retry count is forgotten when its window ends (#113)", ctx do
+      inject(ctx, retry_receipt("3EB0FORGETME", @jid))
+      assert recv_frame().tag == "ack"
+      assert %{"send:3EB0FORGETME" => 1} = :sys.get_state(ctx.pid).msg_retry_counts
+
+      send(ctx.pid, {:forget_send_retry, "send:3EB0FORGETME"})
+      refute Map.has_key?(:sys.get_state(ctx.pid).msg_retry_counts, "send:3EB0FORGETME")
+    end
+
     test "a retry for an id not in the cache acks but resends nothing", ctx do
       inject(ctx, retry_receipt("3EB0DOESNOTEXIST", @jid))
 

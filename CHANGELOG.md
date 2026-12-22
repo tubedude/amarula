@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Outbound retry counts no longer leak (#113).** Each `"send:"` entry in
+  `msg_retry_counts` is now dropped 5 minutes after its first retry (the
+  retry-cache window).
 - **A slow or failing session store no longer crashes `Connection` (#112).** A
   `SessionCustodian` call that timed out, or a custodian that crashed mid-op
   (e.g. a raising storage adapter), exited the caller. Both now return an error

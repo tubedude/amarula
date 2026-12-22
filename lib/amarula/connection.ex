@@ -64,6 +64,7 @@ defmodule Amarula.Connection do
   # Baileys maxMsgRetryCount default — cap on retry-resends per message.
   @max_msg_retry_count 5
   # A "send:" retry count is forgotten after the retry-cache window (#113).
+  # Overridable via config :send_retry_ttl_ms (tests).
   @send_retry_ttl_ms 5 * 60 * 1000
 
   # How long to wait for an IQ reply before failing the waiting caller.
@@ -2343,10 +2344,13 @@ defmodule Amarula.Connection do
     # Only this timer deletes a "send:" key; another delete would let a stale
     # timer cut a newer window short.
     unless Map.has_key?(state.msg_retry_counts, key),
-      do: Process.send_after(self(), {:forget_send_retry, key}, @send_retry_ttl_ms)
+      do: Process.send_after(self(), {:forget_send_retry, key}, send_retry_ttl_ms(state))
 
     %{state | msg_retry_counts: Map.update(state.msg_retry_counts, key, 1, &(&1 + 1))}
   end
+
+  defp send_retry_ttl_ms(%{config: %{send_retry_ttl_ms: ms}}) when is_integer(ms), do: ms
+  defp send_retry_ttl_ms(_state), do: @send_retry_ttl_ms
 
   # A retry receipt may carry a <keys> bundle (a fresh session for the requester) —
   # inject it so our re-encrypt uses the session the requester just advertised.

@@ -1,6 +1,8 @@
 defmodule Amarula.Protocol.Signal.SessionCustodianTest do
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureLog
+
   alias Amarula.Protocol.Signal.{SessionCustodian, SessionStore}
   alias Amarula.Protocol.Socket.ConnectionSupervisor
 
@@ -32,6 +34,21 @@ defmodule Amarula.Protocol.Signal.SessionCustodianTest do
   end
 
   @addr "12345.0"
+
+  # A storage adapter whose every read raises — a custodian loading a record
+  # through it crashes mid-op.
+  defmodule RaisingStore do
+    use Amarula.Storage.Adapter
+
+    @impl true
+    def get(_state, _profile, _ns, _key), do: raise("storage down")
+
+    @impl true
+    def put(_state, _profile, _ns, _key, _value), do: :ok
+
+    @impl true
+    def delete(_state, _profile, _ns, _key), do: :ok
+  end
 
   # The ops resolve their own custodian through the app registry, so every test
   # needs the per-instance custodian DynamicSupervisor the ops start children under.
@@ -339,6 +356,43 @@ defmodule Amarula.Protocol.Signal.SessionCustodianTest do
       assert {:ok, fresh} = SessionCustodian.for_address(ctx.instance_id, ctx.conn, @addr)
       assert fresh != pid
       assert Process.alive?(fresh)
+    end
+
+    test "a timed-out call returns an error and is not retried", ctx do
+      conn = %{ctx.conn | config: Map.put(ctx.conn.config, :custodian_call_timeout_ms, 50)}
+      :ok = SessionCustodian.replace(ctx.instance_id, conn, @addr, %{sessions: %{y: 9}})
+      {:ok, pid} = SessionCustodian.for_address(ctx.instance_id, conn, @addr)
+
+      # A stuck custodian (slow storage): the call must give up, not exit the caller.
+      :sys.suspend(pid)
+      on_exit(fn -> if Process.alive?(pid), do: :sys.resume(pid) end)
+
+      log =
+        capture_log(fn ->
+          assert {:error, :custodian_timeout} =
+                   SessionCustodian.record(ctx.instance_id, conn, @addr)
+        end)
+
+      assert log =~ "record timed out after 50ms"
+
+      # Only the single original call is queued (no retry against the same pid).
+      assert {:message_queue_len, 1} = Process.info(pid, :message_queue_len)
+
+      # Same custodian afterwards (no find-or-start retry), and its late reply to
+      # the abandoned call never lands in the caller's mailbox.
+      :sys.resume(pid)
+      assert {:ok, ^pid} = SessionCustodian.for_address(ctx.instance_id, conn, @addr)
+      assert {:ok, %{sessions: %{y: 9}}} = SessionCustodian.record(ctx.instance_id, conn, @addr)
+      refute_received {_ref, {:ok, _}}
+    end
+
+    test "a custodian crashing mid-op returns an error, not an exit", ctx do
+      conn = %{ctx.conn | storage: Amarula.Storage.scope({RaisingStore, []})}
+
+      capture_log(fn ->
+        assert {:error, :custodian_down} =
+                 SessionCustodian.record(ctx.instance_id, conn, @addr)
+      end)
     end
   end
 end

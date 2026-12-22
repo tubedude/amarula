@@ -318,6 +318,14 @@ times) if the custodian died between resolve and call. A bare call into a
 mid-`:stop` pid would otherwise `:exit` the caller — and on the receive path that
 caller is `Connection`, the socket owner.
 
+Any other exit is also returned as an error, never raised. A call that waits past
+`config[:custodian_call_timeout_ms]` (default 15s) returns
+`{:error, :custodian_timeout}` and is **not** retried: the op may still commit after
+the caller gives up, and a second decrypt would then hit the consumed key and pass
+as a duplicate. A custodian that crashes mid-op (e.g. a raising storage adapter)
+returns `{:error, :custodian_down}`. On receive, either error takes the normal
+decrypt-failure path (retry request to the sender).
+
 **First-contact straddles the lock, deliberately.** A prekey-bundle fetch needs the
 socket, so it can't run inside the custodian's critical section — that would break
 the leaf invariant. Session *creation* therefore splits in two:
@@ -507,13 +515,15 @@ parked sends with `{:error, {:sender_crashed, reason}}` — promptly and correct
 `:normal` idle-stop fails nothing. The monitor is dropped when the recipient's last
 parked send resolves, so it doesn't leak. See `docs/plans/SENDER_CRASH_FIX.plan.md`.
 
-**Custodian dies mid-call.** A bare `GenServer.call` into a custodian that died
-between resolve and call would `:exit` the *caller* — on the receive path that's
+**Custodian dies or stalls mid-call.** A bare `GenServer.call` into a custodian
+that died or timed out would `:exit` the *caller* — on the receive path that's
 `Connection`, the socket owner, so this must not propagate. Every custodian op
-resolves-and-calls in one step and retries find-or-start (up to 5 times) on exactly
-that failure, returning `{:error, :custodian_down}` only once all retries are
-exhausted. The leaf invariant makes the retry safe: a fresh custodian re-reads
-storage, which write-through keeps current. See [Session Custody](#session-custody).
+resolves-and-calls in one step: it retries find-or-start (up to 5 times) if the
+custodian died between resolve and call (the leaf invariant + write-through make
+that retry safe), returns `{:error, :custodian_timeout}` without retrying if the
+call waits past `config[:custodian_call_timeout_ms]` (default 15s), and returns
+`{:error, :custodian_down}` once retries are exhausted or when the custodian
+crashes mid-op. See [Session Custody](#session-custody).
 
 **Connection crash** → the whole instance tree restarts and reconnects as a unit.
 Because the tree isn't linked to the consumer, this never propagates an exit signal

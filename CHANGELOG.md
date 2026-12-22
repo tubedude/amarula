@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A slow or failing session store no longer crashes `Connection` (#112).** A
+  `SessionCustodian` call that timed out, or a custodian that crashed mid-op
+  (e.g. a raising storage adapter), exited the caller. Both now return an error
+  (`:custodian_timeout` / `:custodian_down`); a received message then takes the
+  normal decrypt-failure path. The wait is configurable via
+  `:custodian_call_timeout_ms` (default 15s).
+
 ## [0.6.5] - 2026-12-18
 
 ### Fixed

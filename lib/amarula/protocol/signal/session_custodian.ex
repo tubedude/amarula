@@ -50,6 +50,8 @@ defmodule Amarula.Protocol.Signal.SessionCustodian do
 
   use GenServer, restart: :temporary
 
+  require Logger
+
   alias Amarula.Conn
   alias Amarula.Protocol.Signal.{SessionBuilder, SessionCipher, SessionRecord, SessionStore}
 
@@ -230,31 +232,42 @@ defmodule Amarula.Protocol.Signal.SessionCustodian do
     do: call_sender_key(instance_id, conn, name, {:process_skdm, skdm, author})
 
   defp call_session(instance_id, conn, addr, request),
-    do: resolve_call(fn -> for_address(instance_id, conn, addr) end, request)
+    do: resolve_call(fn -> for_address(instance_id, conn, addr) end, request, call_timeout(conn))
 
   defp call_sender_key(instance_id, conn, name, request),
-    do: resolve_call(fn -> for_sender_key(instance_id, conn, name) end, request)
+    do:
+      resolve_call(fn -> for_sender_key(instance_id, conn, name) end, request, call_timeout(conn))
+
+  defp call_timeout(%{config: %{custodian_call_timeout_ms: ms}}) when is_integer(ms) and ms > 0,
+    do: ms
+
+  defp call_timeout(_conn), do: @call_timeout
 
   @resolve_tries 5
 
-  defp resolve_call(resolve, request, tries \\ @resolve_tries) do
+  # Every exit becomes an error tuple: the caller may be `Connection`, the socket
+  # owner, and one record's failure must not take the connection down.
+  defp resolve_call(resolve, request, timeout, tries \\ @resolve_tries) do
     case resolve.() do
       {:ok, pid} ->
         try do
-          GenServer.call(pid, request, @call_timeout)
+          GenServer.call(pid, request, timeout)
         catch
           :exit, {reason, _} when reason in [:noproc, :normal, :shutdown] and tries > 1 ->
             # Let Registry evict the dead pid before re-resolving, else we re-hit it.
             Process.sleep(1)
-            resolve_call(resolve, request, tries - 1)
+            resolve_call(resolve, request, timeout, tries - 1)
 
-          # Retries exhausted, or a terminal death we don't retry: a brutal :killed
-          # or a {:shutdown, term} during tree teardown. Return a clean error so the
-          # caller (Connection, the socket owner) survives instead of :exit-ing.
-          :exit, {reason, _} when reason in [:noproc, :normal, :shutdown, :killed] ->
-            {:error, :custodian_down}
+          # Never retried: the op may still run and commit after we give up, and a
+          # second decrypt would then hit the consumed key and pass as a duplicate.
+          # The late reply is dropped (call aliases).
+          :exit, {:timeout, _} ->
+            Logger.warning("SessionCustodian #{op_name(request)} timed out after #{timeout}ms")
+            {:error, :custodian_timeout}
 
-          :exit, {{:shutdown, _}, _} ->
+          # Retries exhausted, tree teardown, or the custodian crashed mid-op (e.g. a
+          # raising storage adapter; OTP logs the crash itself).
+          :exit, _ ->
             {:error, :custodian_down}
         end
 
@@ -262,6 +275,9 @@ defmodule Amarula.Protocol.Signal.SessionCustodian do
         err
     end
   end
+
+  defp op_name(request) when is_tuple(request), do: elem(request, 0)
+  defp op_name(request), do: request
 
   # --- server ---
 

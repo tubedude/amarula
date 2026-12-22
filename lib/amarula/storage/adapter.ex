@@ -45,9 +45,11 @@ defmodule Amarula.Storage.Adapter do
   >
   > Callbacks must also stay **fast** — well under a second. A `SessionCustodian`
   > holds a record's per-record lock while calling `get`/`put`/`delete`
-  > synchronously; a stall there blocks every queued op on that record, and a stall
-  > past ~15s exits the caller (the socket owner). A network-backed adapter needs a
-  > tight timeout and a local fallback, not an unbounded blocking call.
+  > synchronously; a stall there blocks every queued op on that record (and stalls
+  > `Connection`, the socket owner), and a stall past `:custodian_call_timeout_ms`
+  > (default 15s) fails the op with `{:error, :custodian_timeout}`. A network-backed
+  > adapter needs a tight timeout and a local fallback, not an unbounded blocking
+  > call.
   """
 
   defmacro __using__(_opts) do

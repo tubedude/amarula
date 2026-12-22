@@ -677,18 +677,26 @@ defmodule Amarula.Protocol.Messages.ConversationSender do
     # Fetch keyed by LID when the user is lid-mapped (Baileys wireJids): the
     # server doesn't answer a PN bundle request for a lid-mapped user.
     wire = jids |> Enum.map(&LidMappingFileStore.wire_jid(ctx.conn, &1)) |> Enum.uniq()
-    users = Enum.map(wire, fn jid -> %Node{tag: "user", attrs: %{"jid" => jid}, content: nil} end)
 
-    iq = %Node{
+    case Connection.query_iq(ctx.cm, bundle_iq(wire)) do
+      {:ok, reply} -> {:ok, reply}
+      {:error, reason} -> {:error, {:fetch_bundles, reason}}
+    end
+  end
+
+  @doc false
+  # The prekey-bundle fetch `<iq xmlns=encrypt type=get><key><user jid/>…`.
+  # Public only for the wire-shape goldens.
+  @spec bundle_iq([String.t()]) :: Node.t()
+  def bundle_iq(wire_jids) do
+    users =
+      Enum.map(wire_jids, fn jid -> %Node{tag: "user", attrs: %{"jid" => jid}, content: nil} end)
+
+    %Node{
       tag: "iq",
       attrs: [{"xmlns", "encrypt"}, {"type", "get"}, {"to", Constants.s_whatsapp_net()}],
       content: [%Node{tag: "key", attrs: %{}, content: users}]
     }
-
-    case Connection.query_iq(ctx.cm, iq) do
-      {:ok, reply} -> {:ok, reply}
-      {:error, reason} -> {:error, {:fetch_bundles, reason}}
-    end
   end
 
   # Step 3 (DM): encrypt per device — own companion devices get a DSM-wrapped

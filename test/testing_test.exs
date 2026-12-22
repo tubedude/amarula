@@ -67,6 +67,26 @@ defmodule Amarula.TestingTest do
     assert_receive {:tel, ^ref, %{media_bytes: 4242}, %{media?: true, media_kind: :image}}
   end
 
+  test "telemetry tags an unclassified message type: :other", %{conn: conn} do
+    ref = make_ref()
+    parent = self()
+
+    :telemetry.attach(
+      "other-tel-#{inspect(ref)}",
+      [:amarula, :message, :received],
+      fn _event, _meas, meta, _ -> send(parent, {:tel, ref, meta}) end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach("other-tel-#{inspect(ref)}") end)
+
+    proto = %Proto.Message{callLogMesssage: %Proto.Message.CallLogMessage{}}
+    Amarula.Testing.deliver(conn, proto, from: @peer)
+
+    assert_receive {:amarula, :messages_upsert, %{messages: [%Amarula.Msg{type: :other}]}}
+    assert_receive {:tel, ^ref, %{type: :other}}
+  end
+
   test "pushname rides on the stanza notify attr", %{conn: conn} do
     Amarula.Testing.deliver_text(conn, from: @peer, text: "hi", notify: "Alice")
 

@@ -259,6 +259,7 @@ defmodule Amarula.Connection.Receive do
 
   @doc "Emit `[:amarula, :message, :received]` telemetry for each decrypted message."
   # One :message,:received per decrypted message — throughput + media volume.
+  # `type` is the Msg type; `type: :other` counts messages we can't classify yet.
   # media_bytes is the sender's declared fileLength (no eager download). Privacy:
   # counts/kinds/booleans only.
   def emit_message_telemetry(profile, msgs, node, from) do
@@ -280,6 +281,7 @@ defmodule Amarula.Connection.Receive do
         profile,
         %{count: 1, media_bytes: bytes},
         %{
+          type: msg.type,
           from_me?: msg.from_me,
           group?: group?,
           offline?: offline?,

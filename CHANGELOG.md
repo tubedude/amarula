@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`type` on `[:amarula, :message, :received]` telemetry (#114).** It is the
+  `Amarula.Msg` type, so `type: :other` counts messages Amarula can't classify.
+
 ### Fixed
 
 - **Outbound retry counts no longer leak (#113).** Each `"send:"` entry in

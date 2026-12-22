@@ -365,7 +365,6 @@ defmodule Amarula.Protocol.Signal.SessionCustodianTest do
 
       # A stuck custodian (slow storage): the call must give up, not exit the caller.
       :sys.suspend(pid)
-      on_exit(fn -> if Process.alive?(pid), do: :sys.resume(pid) end)
 
       log =
         capture_log(fn ->

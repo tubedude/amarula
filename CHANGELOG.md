@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.6] - 2026-12-23
+
+### Changed
+
+- **Pinned WhatsApp Web version bumped to `2.3000.1060507196`.**
+- **Proto regenerated from that version.** Additive only (e.g.
+  `upiQrImageMessage`, which arrives as `:other` for now).
+- **Dependencies refreshed** (`req` 0.7.5, `finch` 0.25, `websockex` 0.5.2, …).
+
 ### Added
 
 - **`type` on `[:amarula, :message, :received]` telemetry (#114).** It is the
@@ -1768,7 +1777,8 @@ First public release.
   the supervision tree down and frees the profile slot). The server-side
   device-unlink now lives only in `wipe_credentials/1`.
 
-[Unreleased]: https://github.com/tubedude/amarula/compare/v0.6.5...HEAD
+[Unreleased]: https://github.com/tubedude/amarula/compare/v0.6.6...HEAD
+[0.6.6]: https://github.com/tubedude/amarula/compare/v0.6.5...v0.6.6
 [0.6.5]: https://github.com/tubedude/amarula/compare/v0.6.4...v0.6.5
 [0.6.4]: https://github.com/tubedude/amarula/compare/v0.6.3...v0.6.4
 [0.6.3]: https://github.com/tubedude/amarula/compare/v0.6.2...v0.6.3

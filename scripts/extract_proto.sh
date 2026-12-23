@@ -8,6 +8,7 @@
 # watermark; bump it with the watermark) with two fixes:
 #   - proto3 has no `required` (Baileys #2860);
 #   - proto3 enums must start at 0: add UNKNOWN_<NAME> = 0 where missing.
+# then scripts/fix_proto.pl (unresolved enum types, clashing enum values).
 set -euo pipefail
 
 out=$(realpath -m "${1:?usage: extract_proto.sh OUT.proto}")
@@ -30,6 +31,12 @@ grep -q "'REQUIRED'" "$work/proto-extract/index.js" ||
 (cd "$work/proto-extract" && npm ci --ignore-scripts --no-audit --no-fund --silent && node index.js)
 
 perl -0pe 's/^([ \t]*)enum (\w+) \{\n([ \t]*)(\w+ = (-?\d+);)/$5 == 0 ? $& : "$1enum $2 {\n$3UNKNOWN_\U$2\E = 0;\n$3$4"/gme' \
-  "$work/WAProto/WAProto.proto" > "$out"
+  "$work/WAProto/WAProto.proto" > "$work/zeroed.proto"
+
+# the previous schema tells fix_proto.pl which enum value names to keep
+prev=$out
+[ -e "$prev" ] || prev="$(dirname "$0")/../proto/wa_proto.proto"
+perl "$(dirname "$0")/fix_proto.pl" "$work/zeroed.proto" "$prev" > "$work/fixed.proto"
+mv "$work/fixed.proto" "$out"
 
 echo "wrote $out ($(sed -n 's#^/// WhatsApp Version: ##p' "$out"))"

@@ -1,5 +1,5 @@
 defmodule Amarula.Config do
-  @wa_version [2, 3000, 1_057_137_051]
+  @wa_version [2, 3000, 1_060_507_196]
 
   @moduledoc """
   Connection config + the single source of truth for protocol/connection defaults.

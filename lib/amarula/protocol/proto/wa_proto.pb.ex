@@ -325,6 +325,9 @@ defmodule Amarula.Protocol.Proto.MutationProps do
   field(:SHARED_DEVICE_SECRET_ACTION, 100)
   field(:HATCH_CVM_SECRET_ACTION, 101)
   field(:BUSINESS_FOLDER_CHAT_PREFERENCE_ACTION, 102)
+  field(:TEE_CLUSTER_ASSIGNMENT_ACTION, 103)
+  field(:CHANNELS_FOLDER_CHAT_PREFERENCE_ACTION, 104)
+  field(:LABEL_SCHEDULE_ACTION, 105)
   field(:SHARE_OWN_PN, 10001)
   field(:BUSINESS_BROADCAST_ACTION, 10002)
   field(:AI_THREAD_DELETE_ACTION, 10003)
@@ -356,6 +359,39 @@ defmodule Amarula.Protocol.Proto.SessionTransparencyType do
 
   field(:UNKNOWN_TYPE, 0)
   field(:NY_AI_SAFETY_DISCLAIMER, 1)
+end
+
+defmodule Amarula.Protocol.Proto.ShortcakeSuite do
+  @moduledoc false
+
+  use Protobuf,
+    enum: true,
+    full_name: "proto.ShortcakeSuite",
+    protoc_gen_elixir_version: "0.17.1",
+    syntax: :proto3
+
+  field(:UNKNOWN_SHORTCAKESUITE, 0)
+  field(:XWING, 1)
+end
+
+defmodule Amarula.Protocol.Proto.WasaPairingSuite do
+  @moduledoc false
+
+  use Protobuf,
+    enum: true,
+    full_name: "proto.WasaPairingSuite",
+    protoc_gen_elixir_version: "0.17.1",
+    syntax: :proto3
+
+  field(:WASA_PAIRING_SUITE_UNSPECIFIED, 0)
+  field(:WASA_PAIRING_SUITE_X25519, 1)
+  field(:WASA_PAIRING_SUITE_P384, 2)
+  field(:WASA_PAIRING_SUITE_MLKEM_768, 3)
+  field(:WASA_PAIRING_SUITE_MLKEM_1024, 4)
+  field(:WASA_PAIRING_SUITE_XWING_MLKEM768_X25519, 5)
+  field(:WASA_PAIRING_SUITE_MLKEM1024_P384, 6)
+  field(:WASA_PAIRING_SUITE_MLKEM768_P384, 7)
+  field(:WASA_PAIRING_SUITE_MLKEM1024_X25519, 8)
 end
 
 defmodule Amarula.Protocol.Proto.WebLinkRenderConfig do
@@ -673,6 +709,12 @@ defmodule Amarula.Protocol.Proto.BotCapabilityMetadata.BotCapabilityType do
   field(:AI_RICH_RESPONSE_A2UI_CARDS_ENABLED, 94)
   field(:AI_RICH_RESPONSE_READ_ALOUD_LENGTH_APPROXIMATION_ENABLED, 95)
   field(:AI_RICH_RESPONSE_READ_ALOUD_ACTION_TRAY_ENABLED, 96)
+  field(:RICH_RESPONSE_SIDE_BY_SIDE_PARALLEL_STREAMING, 97)
+  field(:AI_MUSE_WALLET_SETUP_UR_ENABLED, 98)
+  field(:AI_MUSE_WALLET_SETUP_ADD_CARD_ENABLED, 99)
+  field(:AI_MUSE_CONNECTOR_RECONNECT_CARD_ENABLED, 100)
+  field(:HATCH_SECURE_CREDENTIAL_PROVIDERS_ENABLED, 101)
+  field(:AI_MUSE_WALLET_CHECKOUT_APPROVAL_ENABLED, 102)
 end
 
 defmodule Amarula.Protocol.Proto.BotDocumentMessageMetadata.DocumentPluginType do
@@ -828,6 +870,21 @@ defmodule Amarula.Protocol.Proto.BotMessageOrigin.BotMessageOriginType do
 
   field(:BOT_MESSAGE_ORIGIN_TYPE_AI_INITIATED, 0)
   field(:BOT_MESSAGE_ORIGIN_TYPE_META_AI_THREAD_WELCOME, 1)
+end
+
+defmodule Amarula.Protocol.Proto.BotMetadata.StreamPhase do
+  @moduledoc false
+
+  use Protobuf,
+    enum: true,
+    full_name: "proto.BotMetadata.StreamPhase",
+    protoc_gen_elixir_version: "0.17.1",
+    syntax: :proto3
+
+  field(:UNSPECIFIED, 0)
+  field(:FIRST, 1)
+  field(:INNER, 2)
+  field(:LAST, 3)
 end
 
 defmodule Amarula.Protocol.Proto.BotModeSelectionMetadata.BotUserSelectionMode do
@@ -1310,6 +1367,9 @@ defmodule Amarula.Protocol.Proto.ClientPayload.UserAgent.Platform do
   field(:WORK_ANDROID, 39)
   field(:WORK_IOS, 40)
   field(:AUTOMOTIVE, 41)
+  field(:WAIL_ALEXA, 42)
+  field(:WAIL_WAI, 43)
+  field(:WAIL_WINDOWS, 44)
 end
 
 defmodule Amarula.Protocol.Proto.ClientPayload.UserAgent.ReleaseChannel do
@@ -1399,6 +1459,8 @@ defmodule Amarula.Protocol.Proto.ContextInfo.PairedMediaType do
   field(:STREAMED_VIDEO_CHILD, 12)
   field(:ORIGINAL_VIDEO_CHILD, 13)
   field(:ORIGINAL_IMAGE_CHILD, 14)
+  field(:STREAMED_HEVC_VIDEO_CHILD, 15)
+  field(:AVIF_IMAGE_CHILD, 16)
 end
 
 defmodule Amarula.Protocol.Proto.ContextInfo.QuotedType do
@@ -1825,6 +1887,20 @@ defmodule Amarula.Protocol.Proto.GroupParticipant.Rank do
   field(:SUPERADMIN, 2)
 end
 
+defmodule Amarula.Protocol.Proto.GroupRootKey.KeySource do
+  @moduledoc false
+
+  use Protobuf,
+    enum: true,
+    full_name: "proto.GroupRootKey.KeySource",
+    protoc_gen_elixir_version: "0.17.1",
+    syntax: :proto3
+
+  field(:UNKNOWN, 0)
+  field(:TRUSTED, 1)
+  field(:MEMBER, 2)
+end
+
 defmodule Amarula.Protocol.Proto.HandshakeMessage.HandshakePqMode do
   @moduledoc false
 
@@ -2121,6 +2197,20 @@ defmodule Amarula.Protocol.Proto.Message.CallLogMessage.CallType do
   field(:VOICE_CHAT, 2)
 end
 
+defmodule Amarula.Protocol.Proto.Message.ChatModeFutureProof.ChatMode do
+  @moduledoc false
+
+  use Protobuf,
+    enum: true,
+    full_name: "proto.Message.ChatModeFutureProof.ChatMode",
+    protoc_gen_elixir_version: "0.17.1",
+    syntax: :proto3
+
+  field(:NOTIFIED, 0)
+  field(:READ_ONLY, 1)
+  field(:BLOCKED, 2)
+end
+
 defmodule Amarula.Protocol.Proto.Message.CloudAPIThreadControlNotification.CloudAPIThreadControl do
   @moduledoc false
 
@@ -2147,6 +2237,21 @@ defmodule Amarula.Protocol.Proto.Message.ConditionalRevealMessage.ConditionalRev
 
   field(:UNKNOWN, 0)
   field(:SCHEDULED_MESSAGE, 1)
+end
+
+defmodule Amarula.Protocol.Proto.Message.EventInviteMessage.CoverImageOrigin do
+  @moduledoc false
+
+  use Protobuf,
+    enum: true,
+    full_name: "proto.Message.EventInviteMessage.CoverImageOrigin",
+    protoc_gen_elixir_version: "0.17.1",
+    syntax: :proto3
+
+  field(:COVER_IMAGE_ORIGIN_UNKNOWN, 0)
+  field(:COVER_IMAGE_ORIGIN_USER_IMAGE, 1)
+  field(:COVER_IMAGE_ORIGIN_AI_GENERATED, 2)
+  field(:COVER_IMAGE_ORIGIN_PRESET_LIBRARY, 3)
 end
 
 defmodule Amarula.Protocol.Proto.Message.EventInviteMessage.EventStatus do
@@ -2693,6 +2798,8 @@ defmodule Amarula.Protocol.Proto.Message.ProtocolMessage.Type do
   field(:MEMBERSHIP_FORM_KEY_FINGERPRINT_VERIFICATION, 43)
   field(:GROUP_ROOT_KEY_SHARE, 44)
   field(:DRAFT_MESSAGE_SYNC, 45)
+  field(:COMPANION_RECOVERY_KEY_DISTRIBUTION, 46)
+  field(:WASA_PAIRING_CONFIRM, 47)
 end
 
 defmodule Amarula.Protocol.Proto.Message.RequestLocationUpdateMessage.UpdateType do
@@ -2973,6 +3080,8 @@ defmodule Amarula.Protocol.Proto.MessageAssociation.AssociationType do
   field(:STREAMED_HD_VIDEO_DUAL_UPLOAD, 22)
   field(:ORIGINAL_VIDEO_DUAL_UPLOAD, 23)
   field(:ORIGINAL_IMAGE_DUAL_UPLOAD, 24)
+  field(:STREAMED_HEVC_VIDEO_DUAL_UPLOAD, 25)
+  field(:AVIF_IMAGE_DUAL_UPLOAD, 26)
 end
 
 defmodule Amarula.Protocol.Proto.MessageContextInfo.MessageAddonExpiryType do
@@ -2987,6 +3096,20 @@ defmodule Amarula.Protocol.Proto.MessageContextInfo.MessageAddonExpiryType do
   field(:UNKNOWN_MESSAGEADDONEXPIRYTYPE, 0)
   field(:STATIC, 1)
   field(:DEPENDENT_ON_PARENT, 2)
+end
+
+defmodule Amarula.Protocol.Proto.MsgOpaqueData.OpeningEncryptionNoticeOrigin do
+  @moduledoc false
+
+  use Protobuf,
+    enum: true,
+    full_name: "proto.MsgOpaqueData.OpeningEncryptionNoticeOrigin",
+    protoc_gen_elixir_version: "0.17.1",
+    syntax: :proto3
+
+  field(:OPENING_ENCRYPTION_NOTICE_ORIGIN_UNKNOWN, 0)
+  field(:WEB, 1)
+  field(:OMITTED_HISTORY, 2)
 end
 
 defmodule Amarula.Protocol.Proto.MsgOpaqueData.PollContentType do
@@ -3293,6 +3416,7 @@ defmodule Amarula.Protocol.Proto.StatusAttribution.RLAttribution.Source do
   field(:RAY_BAN_META_GLASSES, 1)
   field(:OAKLEY_META_GLASSES, 2)
   field(:HYPERNOVA_GLASSES, 3)
+  field(:META_GLASSES, 4)
 end
 
 defmodule Amarula.Protocol.Proto.StatusAttribution.StatusReshare.Source do
@@ -3410,9 +3534,24 @@ defmodule Amarula.Protocol.Proto.SyncActionValue.BusinessFolderChatPreferenceAct
     syntax: :proto3
 
   field(:BUSINESS_FOLDER_CHAT_PREFERENCE_UNKNOWN, 0)
-  field(:BUSINESS_FOLDER_CHAT_PREFERENCE_AUTOMATIC, 1)
+  field(:BUSINESS_FOLDER_CHAT_PREFERENCE_NONE, 1)
   field(:BUSINESS_FOLDER_CHAT_PREFERENCE_INBOX, 2)
   field(:BUSINESS_FOLDER_CHAT_PREFERENCE_BUSINESS, 3)
+end
+
+defmodule Amarula.Protocol.Proto.SyncActionValue.ChannelsFolderChatPreferenceAction.ChannelsFolderChatPreference do
+  @moduledoc false
+
+  use Protobuf,
+    enum: true,
+    full_name:
+      "proto.SyncActionValue.ChannelsFolderChatPreferenceAction.ChannelsFolderChatPreference",
+    protoc_gen_elixir_version: "0.17.1",
+    syntax: :proto3
+
+  field(:CHANNELS_FOLDER_CHAT_PREFERENCE_UNKNOWN, 0)
+  field(:CHANNELS_FOLDER_CHAT_PREFERENCE_FOLDER_ONLY, 1)
+  field(:CHANNELS_FOLDER_CHAT_PREFERENCE_ALL_CHATS, 2)
 end
 
 defmodule Amarula.Protocol.Proto.SyncActionValue.CommunityNestingStateAction.NestingState do
@@ -5018,6 +5157,13 @@ defmodule Amarula.Protocol.Proto.BotAgentDeepLinkMetadata do
 
   field(:token, 1, proto3_optional: true, type: :string)
   field(:clientPublicKey, 2, proto3_optional: true, type: :bytes)
+  field(:pqPairingCiphertext, 5, proto3_optional: true, type: :bytes)
+
+  field(:pairingSuite, 6,
+    proto3_optional: true,
+    type: Amarula.Protocol.Proto.WasaPairingSuite,
+    enum: true
+  )
 end
 
 defmodule Amarula.Protocol.Proto.BotAgentMetadata do
@@ -5661,6 +5807,22 @@ defmodule Amarula.Protocol.Proto.BotMetadata do
     type: Amarula.Protocol.Proto.BotInterjectionMetadata
   )
 
+  field(:responsePartMetadata, 46,
+    proto3_optional: true,
+    type: Amarula.Protocol.Proto.BotResponsePartMetadata
+  )
+
+  field(:promptTemplateMetadata, 47,
+    proto3_optional: true,
+    type: Amarula.Protocol.Proto.BotPromptTemplateMetadata
+  )
+
+  field(:streamPhase, 48,
+    proto3_optional: true,
+    type: Amarula.Protocol.Proto.BotMetadata.StreamPhase,
+    enum: true
+  )
+
   field(:internalMetadata, 999, proto3_optional: true, type: :bytes)
 end
 
@@ -5928,6 +6090,17 @@ defmodule Amarula.Protocol.Proto.BotPromptSuggestions do
   field(:suggestions, 1, repeated: true, type: Amarula.Protocol.Proto.BotPromptSuggestion)
 end
 
+defmodule Amarula.Protocol.Proto.BotPromptTemplateMetadata do
+  @moduledoc false
+
+  use Protobuf,
+    full_name: "proto.BotPromptTemplateMetadata",
+    protoc_gen_elixir_version: "0.17.1",
+    syntax: :proto3
+
+  field(:promptKey, 1, proto3_optional: true, type: :string)
+end
+
 defmodule Amarula.Protocol.Proto.BotPttPromptMetadata do
   @moduledoc false
 
@@ -6042,6 +6215,17 @@ defmodule Amarula.Protocol.Proto.BotResolvedToolCallMetadata do
 
   field(:toolCallId, 1, proto3_optional: true, type: :string)
   field(:resolutionDataSerialized, 2, proto3_optional: true, type: :string)
+end
+
+defmodule Amarula.Protocol.Proto.BotResponsePartMetadata do
+  @moduledoc false
+
+  use Protobuf,
+    full_name: "proto.BotResponsePartMetadata",
+    protoc_gen_elixir_version: "0.17.1",
+    syntax: :proto3
+
+  field(:morePartsExpected, 1, proto3_optional: true, type: :bool)
 end
 
 defmodule Amarula.Protocol.Proto.BotSessionMetadata do
@@ -6344,6 +6528,31 @@ defmodule Amarula.Protocol.Proto.ChatLockSettings do
 
   field(:hideLockedChats, 1, proto3_optional: true, type: :bool)
   field(:secretCode, 2, proto3_optional: true, type: Amarula.Protocol.Proto.UserPassword)
+end
+
+defmodule Amarula.Protocol.Proto.ChatModeFutureProofRecord do
+  @moduledoc false
+
+  use Protobuf,
+    full_name: "proto.ChatModeFutureProofRecord",
+    protoc_gen_elixir_version: "0.17.1",
+    syntax: :proto3
+
+  field(:fpVersion, 1, proto3_optional: true, type: :uint32)
+  field(:fpType, 2, proto3_optional: true, type: :uint32)
+  field(:fpBlob, 3, proto3_optional: true, type: :bytes)
+end
+
+defmodule Amarula.Protocol.Proto.ChatModeFutureProofState do
+  @moduledoc false
+
+  use Protobuf,
+    full_name: "proto.ChatModeFutureProofState",
+    protoc_gen_elixir_version: "0.17.1",
+    syntax: :proto3
+
+  field(:chatId, 1, proto3_optional: true, type: :string)
+  field(:records, 2, repeated: true, type: Amarula.Protocol.Proto.ChatModeFutureProofRecord)
 end
 
 defmodule Amarula.Protocol.Proto.ChatRowOpaqueData.DraftMessage.CtwaContextData do
@@ -6822,6 +7031,46 @@ defmodule Amarula.Protocol.Proto.CompanionEphemeralIdentity do
   )
 
   field(:ref, 3, proto3_optional: true, type: :string)
+
+  field(:offeredSuite, 4,
+    proto3_optional: true,
+    type: Amarula.Protocol.Proto.ShortcakeSuite,
+    enum: true
+  )
+end
+
+defmodule Amarula.Protocol.Proto.CompanionRecoverySession do
+  @moduledoc false
+
+  use Protobuf,
+    full_name: "proto.CompanionRecoverySession",
+    protoc_gen_elixir_version: "0.17.1",
+    syntax: :proto3
+
+  field(:recoverySessionPubKey, 1, proto3_optional: true, type: :bytes)
+  field(:timestamp, 2, proto3_optional: true, type: :int64)
+  field(:primaryRecoveryPubKey, 3, proto3_optional: true, type: :bytes)
+  field(:primaryIdentityPubKey, 4, proto3_optional: true, type: :bytes)
+  field(:originalCompanionIdentityPubKey, 5, proto3_optional: true, type: :bytes)
+end
+
+defmodule Amarula.Protocol.Proto.CompanionRecoverySessionSigned do
+  @moduledoc false
+
+  use Protobuf,
+    full_name: "proto.CompanionRecoverySessionSigned",
+    protoc_gen_elixir_version: "0.17.1",
+    syntax: :proto3
+
+  field(:companionRecoverySession, 1, proto3_optional: true, type: :bytes)
+  field(:sessionSignature, 2, proto3_optional: true, type: :bytes)
+  field(:delegationSignature, 3, proto3_optional: true, type: :bytes)
+  field(:companionRecoveryPubKey, 4, proto3_optional: true, type: :bytes)
+  field(:companionRecoveryTimestamp, 5, proto3_optional: true, type: :int64)
+  field(:companionRecoveryKeyOriginalSig, 6, proto3_optional: true, type: :bytes)
+  field(:companionRecoveryKeyNewSig, 7, proto3_optional: true, type: :bytes)
+  field(:companionIdentityPubKey, 8, proto3_optional: true, type: :bytes)
+  field(:companionKemCiphertext, 9, proto3_optional: true, type: :bytes)
 end
 
 defmodule Amarula.Protocol.Proto.Config.FieldEntry do
@@ -7072,6 +7321,7 @@ defmodule Amarula.Protocol.Proto.ContextInfo.FeatureEligibilities do
   field(:canRequestFeedback, 3, proto3_optional: true, type: :bool)
   field(:canBeReshared, 4, proto3_optional: true, type: :bool)
   field(:canReceiveMultiReact, 5, proto3_optional: true, type: :bool)
+  field(:canReceivePersonalizedQuickReplyEmojis, 6, proto3_optional: true, type: :bool)
 end
 
 defmodule Amarula.Protocol.Proto.ContextInfo.ForwardedNewsletterMessageInfo do
@@ -7613,6 +7863,7 @@ defmodule Amarula.Protocol.Proto.DeviceCapabilities.NewsletterChatsMigration do
   field(:effectiveMigrated, 1, proto3_optional: true, type: :bool)
   field(:countdownEndsAt, 2, proto3_optional: true, type: :int64)
   field(:rolledBack, 3, proto3_optional: true, type: :bool)
+  field(:channelsFolder, 4, proto3_optional: true, type: :bool)
 end
 
 defmodule Amarula.Protocol.Proto.DeviceCapabilities.PhoneNumberSharing do
@@ -8274,6 +8525,13 @@ defmodule Amarula.Protocol.Proto.GroupRootKey do
   field(:keyId, 1, proto3_optional: true, type: :string)
   field(:rootKey, 2, proto3_optional: true, type: :bytes)
   field(:isCurrent, 3, proto3_optional: true, type: :bool)
+  field(:createdTimestampMs, 4, proto3_optional: true, type: :int64)
+
+  field(:keySource, 5,
+    proto3_optional: true,
+    type: Amarula.Protocol.Proto.GroupRootKey.KeySource,
+    enum: true
+  )
 end
 
 defmodule Amarula.Protocol.Proto.GroupRootKeyRequest do
@@ -8308,7 +8566,6 @@ defmodule Amarula.Protocol.Proto.GroupRootKeyShareEntry do
 
   field(:groupRootKey, 1, proto3_optional: true, type: :bytes)
   field(:keyId, 2, proto3_optional: true, type: :string)
-  field(:expiryTimestampMs, 3, proto3_optional: true, type: :int64)
   field(:createdTimestampMs, 4, proto3_optional: true, type: :int64)
 end
 
@@ -8351,6 +8608,7 @@ defmodule Amarula.Protocol.Proto.HandshakeMessage.ClientHello do
   )
 
   field(:extendedEphemeral, 10, proto3_optional: true, type: :bytes)
+  field(:serverAuthProfile, 12, proto3_optional: true, type: :int32)
 end
 
 defmodule Amarula.Protocol.Proto.HandshakeMessage.ServerHello do
@@ -8457,6 +8715,12 @@ defmodule Amarula.Protocol.Proto.HistorySync do
   )
 
   field(:omittedConversationMetadataSnapshotId, 26, proto3_optional: true, type: :string)
+  field(:spieKey, 27, proto3_optional: true, type: :bytes)
+
+  field(:chatModeFutureProofStates, 33,
+    repeated: true,
+    type: Amarula.Protocol.Proto.ChatModeFutureProofState
+  )
 end
 
 defmodule Amarula.Protocol.Proto.HistorySyncMsg do
@@ -8691,6 +8955,7 @@ defmodule Amarula.Protocol.Proto.InteractiveAnnotation do
   field(:embeddedAction, 6, type: :bool, oneof: 0)
   field(:tapAction, 7, type: Amarula.Protocol.Proto.TapLinkAction, oneof: 0)
   field(:pixKey, 9, type: Amarula.Protocol.Proto.StatusPixKey, oneof: 0)
+  field(:sticker, 10, type: Amarula.Protocol.Proto.Message.StickerMessage, oneof: 0)
 end
 
 defmodule Amarula.Protocol.Proto.InteractiveMessageAdditionalMetadata do
@@ -9166,6 +9431,33 @@ defmodule Amarula.Protocol.Proto.Message.ButtonsResponseMessage do
   field(:selectedDisplayText, 2, type: :string, oneof: 0)
 end
 
+defmodule Amarula.Protocol.Proto.Message.Call.ReasonForCalling do
+  @moduledoc false
+
+  use Protobuf,
+    full_name: "proto.Message.Call.ReasonForCalling",
+    protoc_gen_elixir_version: "0.17.1",
+    syntax: :proto3
+
+  field(:callId, 1, proto3_optional: true, type: :string)
+  field(:revision, 2, proto3_optional: true, type: :uint32)
+  field(:reason, 3, proto3_optional: true, type: :string)
+end
+
+defmodule Amarula.Protocol.Proto.Message.Call.ServiceCallContext do
+  @moduledoc false
+
+  use Protobuf,
+    full_name: "proto.Message.Call.ServiceCallContext",
+    protoc_gen_elixir_version: "0.17.1",
+    syntax: :proto3
+
+  field(:version, 1, proto3_optional: true, type: :uint32)
+  field(:businessLid, 2, proto3_optional: true, type: :string)
+  field(:callerDeviceJid, 3, proto3_optional: true, type: :string)
+  field(:nativeCallId, 4, proto3_optional: true, type: :string)
+end
+
 defmodule Amarula.Protocol.Proto.Message.Call do
   @moduledoc false
 
@@ -9191,6 +9483,16 @@ defmodule Amarula.Protocol.Proto.Message.Call do
 
   field(:callEntryPoint, 11, proto3_optional: true, type: :uint32)
   field(:callReason, 12, proto3_optional: true, type: :string)
+
+  field(:reasonForCalling, 13,
+    proto3_optional: true,
+    type: Amarula.Protocol.Proto.Message.Call.ReasonForCalling
+  )
+
+  field(:serviceCallContext, 14,
+    proto3_optional: true,
+    type: Amarula.Protocol.Proto.Message.Call.ServiceCallContext
+  )
 end
 
 defmodule Amarula.Protocol.Proto.Message.CallLogMessage.CallParticipant do
@@ -9299,6 +9601,37 @@ defmodule Amarula.Protocol.Proto.Message.ChatDefaultWallpaper do
     syntax: :proto3
 
   field(:isDoodleEnabled, 1, proto3_optional: true, type: :bool)
+end
+
+defmodule Amarula.Protocol.Proto.Message.ChatModeFutureProof.InternalPilotTrigger do
+  @moduledoc false
+
+  use Protobuf,
+    full_name: "proto.Message.ChatModeFutureProof.InternalPilotTrigger",
+    protoc_gen_elixir_version: "0.17.1",
+    syntax: :proto3
+end
+
+defmodule Amarula.Protocol.Proto.Message.ChatModeFutureProof do
+  @moduledoc false
+
+  use Protobuf,
+    full_name: "proto.Message.ChatModeFutureProof",
+    protoc_gen_elixir_version: "0.17.1",
+    syntax: :proto3
+
+  oneof(:trigger, 0)
+
+  field(:chatMode, 1,
+    proto3_optional: true,
+    type: Amarula.Protocol.Proto.Message.ChatModeFutureProof.ChatMode,
+    enum: true
+  )
+
+  field(:internalPilot, 20,
+    type: Amarula.Protocol.Proto.Message.ChatModeFutureProof.InternalPilotTrigger,
+    oneof: 0
+  )
 end
 
 defmodule Amarula.Protocol.Proto.Message.ChatSolidColorWallpaper do
@@ -9419,6 +9752,19 @@ defmodule Amarula.Protocol.Proto.Message.CommentMessage do
 
   field(:message, 1, proto3_optional: true, type: Amarula.Protocol.Proto.Message)
   field(:targetMessageKey, 2, proto3_optional: true, type: Amarula.Protocol.Proto.MessageKey)
+end
+
+defmodule Amarula.Protocol.Proto.Message.CompanionRecoveryKeyDistribution do
+  @moduledoc false
+
+  use Protobuf,
+    full_name: "proto.Message.CompanionRecoveryKeyDistribution",
+    protoc_gen_elixir_version: "0.17.1",
+    syntax: :proto3
+
+  field(:primaryRecoveryPubKey, 1, proto3_optional: true, type: :bytes)
+  field(:recoveryKeyDistributionTimestamp, 2, proto3_optional: true, type: :int64)
+  field(:primaryRecoveryKemPubKey, 3, proto3_optional: true, type: :bytes)
 end
 
 defmodule Amarula.Protocol.Proto.Message.ConditionalRevealMessage do
@@ -9591,6 +9937,12 @@ defmodule Amarula.Protocol.Proto.Message.EventInviteMessage do
   field(:status, 13,
     proto3_optional: true,
     type: Amarula.Protocol.Proto.Message.EventInviteMessage.EventStatus,
+    enum: true
+  )
+
+  field(:coverImageOrigin, 14,
+    proto3_optional: true,
+    type: Amarula.Protocol.Proto.Message.EventInviteMessage.CoverImageOrigin,
     enum: true
   )
 end
@@ -11987,6 +12339,16 @@ defmodule Amarula.Protocol.Proto.Message.ProtocolMessage do
     proto3_optional: true,
     type: Amarula.Protocol.Proto.DraftMessageSync
   )
+
+  field(:companionRecoveryKeyDistribution, 44,
+    proto3_optional: true,
+    type: Amarula.Protocol.Proto.Message.CompanionRecoveryKeyDistribution
+  )
+
+  field(:wasaPairingConfirm, 45,
+    proto3_optional: true,
+    type: Amarula.Protocol.Proto.WasaPairingConfirm
+  )
 end
 
 defmodule Amarula.Protocol.Proto.Message.QuestionResponseMessage do
@@ -12097,6 +12459,8 @@ defmodule Amarula.Protocol.Proto.Message.RequestWelcomeMessageMetadata do
     proto3_optional: true,
     type: Amarula.Protocol.Proto.BotAgentMetadata
   )
+
+  field(:activationVariant, 4, proto3_optional: true, type: :uint32)
 end
 
 defmodule Amarula.Protocol.Proto.Message.RootSecretDistributeMessage do
@@ -12609,6 +12973,22 @@ defmodule Amarula.Protocol.Proto.Message.URLMetadata do
     syntax: :proto3
 
   field(:fbExperimentId, 1, proto3_optional: true, type: :uint32)
+end
+
+defmodule Amarula.Protocol.Proto.Message.UpiQrImageMessage do
+  @moduledoc false
+
+  use Protobuf,
+    full_name: "proto.Message.UpiQrImageMessage",
+    protoc_gen_elixir_version: "0.17.1",
+    syntax: :proto3
+
+  field(:imageMessage, 1,
+    proto3_optional: true,
+    type: Amarula.Protocol.Proto.Message.ImageMessage
+  )
+
+  field(:isPaymentRequest, 2, proto3_optional: true, type: :bool)
 end
 
 defmodule Amarula.Protocol.Proto.Message.VideoEndCard do
@@ -13296,6 +13676,11 @@ defmodule Amarula.Protocol.Proto.Message do
     proto3_optional: true,
     type: Amarula.Protocol.Proto.Message.FutureProofMessage
   )
+
+  field(:upiQrImageMessage, 143,
+    proto3_optional: true,
+    type: Amarula.Protocol.Proto.Message.UpiQrImageMessage
+  )
 end
 
 defmodule Amarula.Protocol.Proto.MessageAddOn do
@@ -13420,6 +13805,11 @@ defmodule Amarula.Protocol.Proto.MessageContextInfo do
   field(:associatedPrimaryIdentityKey, 19, proto3_optional: true, type: :bytes)
   field(:teeContextAnchorMessageId, 20, proto3_optional: true, type: :string)
   field(:acp2Setting, 21, proto3_optional: true, type: Amarula.Protocol.Proto.ACP2Setting)
+
+  field(:chatModeFutureProof, 23,
+    proto3_optional: true,
+    type: Amarula.Protocol.Proto.Message.ChatModeFutureProof
+  )
 end
 
 defmodule Amarula.Protocol.Proto.MessageKey do
@@ -13555,6 +13945,7 @@ defmodule Amarula.Protocol.Proto.MsgOpaqueData.PollOption do
   field(:addOptionMsgKey, 3, proto3_optional: true, type: :string)
   field(:localId, 4, proto3_optional: true, type: :uint32)
   field(:addOptionMsgT, 5, proto3_optional: true, type: :uint32)
+  field(:authoredIndex, 6, proto3_optional: true, type: :uint32)
 end
 
 defmodule Amarula.Protocol.Proto.MsgOpaqueData.PollVoteSnapshot do
@@ -13696,6 +14087,14 @@ defmodule Amarula.Protocol.Proto.MsgOpaqueData do
   field(:reportingTokenContentInfo, 69,
     proto3_optional: true,
     type: Amarula.Protocol.Proto.MsgOpaqueData.ReportingTokenContentInfo
+  )
+
+  field(:pollShuffleOptions, 70, proto3_optional: true, type: :bool)
+
+  field(:openingEncryptionNoticeOrigin, 71,
+    proto3_optional: true,
+    type: Amarula.Protocol.Proto.MsgOpaqueData.OpeningEncryptionNoticeOrigin,
+    enum: true
   )
 end
 
@@ -14204,6 +14603,26 @@ defmodule Amarula.Protocol.Proto.PrimaryEphemeralIdentity do
 
   field(:publicKey, 1, proto3_optional: true, type: :bytes)
   field(:nonce, 2, proto3_optional: true, type: :bytes)
+
+  field(:selectedSuite, 3,
+    proto3_optional: true,
+    type: Amarula.Protocol.Proto.ShortcakeSuite,
+    enum: true
+  )
+
+  field(:handoffSkip, 4, proto3_optional: true, type: :bool)
+end
+
+defmodule Amarula.Protocol.Proto.PrimaryPayload do
+  @moduledoc false
+
+  use Protobuf,
+    full_name: "proto.PrimaryPayload",
+    protoc_gen_elixir_version: "0.17.1",
+    syntax: :proto3
+
+  field(:primaryEphemeralIdentity, 16, proto3_optional: true, type: :bytes)
+  field(:shortcakeMessage2, 17, proto3_optional: true, type: :bytes)
 end
 
 defmodule Amarula.Protocol.Proto.ProcessedVideo do
@@ -14240,6 +14659,7 @@ defmodule Amarula.Protocol.Proto.ProloguePayload do
 
   field(:companionEphemeralIdentity, 1, proto3_optional: true, type: :bytes)
   field(:commitment, 2, proto3_optional: true, type: Amarula.Protocol.Proto.CompanionCommitment)
+  field(:shortcakeMessage1, 3, proto3_optional: true, type: :bytes)
 end
 
 defmodule Amarula.Protocol.Proto.Pushname do
@@ -15120,6 +15540,22 @@ defmodule Amarula.Protocol.Proto.SyncActionValue.CallLogAction do
   field(:callLogRecord, 1, proto3_optional: true, type: Amarula.Protocol.Proto.CallLogRecord)
 end
 
+defmodule Amarula.Protocol.Proto.SyncActionValue.ChannelsFolderChatPreferenceAction do
+  @moduledoc false
+
+  use Protobuf,
+    full_name: "proto.SyncActionValue.ChannelsFolderChatPreferenceAction",
+    protoc_gen_elixir_version: "0.17.1",
+    syntax: :proto3
+
+  field(:preference, 1,
+    proto3_optional: true,
+    type:
+      Amarula.Protocol.Proto.SyncActionValue.ChannelsFolderChatPreferenceAction.ChannelsFolderChatPreference,
+    enum: true
+  )
+end
+
 defmodule Amarula.Protocol.Proto.SyncActionValue.ChatAssignmentAction do
   @moduledoc false
 
@@ -15487,6 +15923,40 @@ defmodule Amarula.Protocol.Proto.SyncActionValue.LabelReorderingAction do
   field(:sortedLabelIds, 1, repeated: true, type: :int32)
 end
 
+defmodule Amarula.Protocol.Proto.SyncActionValue.LabelScheduleAction.ScheduleWindow do
+  @moduledoc false
+
+  use Protobuf,
+    full_name: "proto.SyncActionValue.LabelScheduleAction.ScheduleWindow",
+    protoc_gen_elixir_version: "0.17.1",
+    syntax: :proto3
+
+  field(:days, 1, proto3_optional: true, type: :int32)
+  field(:startMinutes, 2, proto3_optional: true, type: :int32)
+  field(:endMinutes, 3, proto3_optional: true, type: :int32)
+end
+
+defmodule Amarula.Protocol.Proto.SyncActionValue.LabelScheduleAction do
+  @moduledoc false
+
+  use Protobuf,
+    full_name: "proto.SyncActionValue.LabelScheduleAction",
+    protoc_gen_elixir_version: "0.17.1",
+    syntax: :proto3
+
+  field(:notificationScheduleEnabled, 1, proto3_optional: true, type: :bool)
+
+  field(:windows, 2,
+    repeated: true,
+    type: Amarula.Protocol.Proto.SyncActionValue.LabelScheduleAction.ScheduleWindow
+  )
+
+  field(:muteOutside, 3, proto3_optional: true, type: :bool)
+  field(:hideOutside, 4, proto3_optional: true, type: :bool)
+  field(:unmutedUntilMs, 5, proto3_optional: true, type: :int64)
+  field(:unhiddenUntilMs, 6, proto3_optional: true, type: :int64)
+end
+
 defmodule Amarula.Protocol.Proto.SyncActionValue.LabelSublistAction do
   @moduledoc false
 
@@ -15650,10 +16120,9 @@ defmodule Amarula.Protocol.Proto.SyncActionValue.MusicUserIdAction do
 
   field(:musicUserId, 1, proto3_optional: true, type: :string)
 
-  field(:music_user_id_map, 2,
+  field(:musicUserIdMap, 2,
     repeated: true,
     type: Amarula.Protocol.Proto.SyncActionValue.MusicUserIdAction.MusicUserIdMapEntry,
-    json_name: "musicUserIdMap",
     map: true
   )
 end
@@ -16196,6 +16665,19 @@ defmodule Amarula.Protocol.Proto.SyncActionValue.SyncActionMessageRange do
     repeated: true,
     type: Amarula.Protocol.Proto.SyncActionValue.SyncActionMessage
   )
+end
+
+defmodule Amarula.Protocol.Proto.SyncActionValue.TeeClusterAssignmentAction do
+  @moduledoc false
+
+  use Protobuf,
+    full_name: "proto.SyncActionValue.TeeClusterAssignmentAction",
+    protoc_gen_elixir_version: "0.17.1",
+    syntax: :proto3
+
+  field(:clusterId, 1, proto3_optional: true, type: :bytes)
+  field(:membershipPublicKey, 2, proto3_optional: true, type: :bytes)
+  field(:tier, 3, proto3_optional: true, type: :string)
 end
 
 defmodule Amarula.Protocol.Proto.SyncActionValue.ThreadPinAction do
@@ -16795,6 +17277,21 @@ defmodule Amarula.Protocol.Proto.SyncActionValue do
     proto3_optional: true,
     type: Amarula.Protocol.Proto.SyncActionValue.BusinessFolderChatPreferenceAction
   )
+
+  field(:teeClusterAssignmentAction, 103,
+    proto3_optional: true,
+    type: Amarula.Protocol.Proto.SyncActionValue.TeeClusterAssignmentAction
+  )
+
+  field(:channelsFolderChatPreferenceAction, 104,
+    proto3_optional: true,
+    type: Amarula.Protocol.Proto.SyncActionValue.ChannelsFolderChatPreferenceAction
+  )
+
+  field(:labelScheduleAction, 105,
+    proto3_optional: true,
+    type: Amarula.Protocol.Proto.SyncActionValue.LabelScheduleAction
+  )
 end
 
 defmodule Amarula.Protocol.Proto.SyncdIndex do
@@ -17151,6 +17648,57 @@ defmodule Amarula.Protocol.Proto.WallpaperSettings do
   field(:filename, 1, proto3_optional: true, type: :string)
   field(:opacity, 2, proto3_optional: true, type: :uint32)
   field(:isGenAi, 3, proto3_optional: true, type: :bool)
+end
+
+defmodule Amarula.Protocol.Proto.WasaPairingConfirm do
+  @moduledoc false
+
+  use Protobuf,
+    full_name: "proto.WasaPairingConfirm",
+    protoc_gen_elixir_version: "0.17.1",
+    syntax: :proto3
+
+  field(:pairingSuite, 1,
+    proto3_optional: true,
+    type: Amarula.Protocol.Proto.WasaPairingSuite,
+    enum: true
+  )
+
+  field(:pairingRoutingToken, 2, proto3_optional: true, type: :string)
+  field(:offerDigest, 3, proto3_optional: true, type: :bytes)
+  field(:confirmTag, 4, proto3_optional: true, type: :bytes)
+end
+
+defmodule Amarula.Protocol.Proto.WasaPairingOffer do
+  @moduledoc false
+
+  use Protobuf,
+    full_name: "proto.WasaPairingOffer",
+    protoc_gen_elixir_version: "0.17.1",
+    syntax: :proto3
+
+  field(:version, 1, proto3_optional: true, type: :uint32)
+  field(:pairingRoutingToken, 2, proto3_optional: true, type: :string)
+  field(:suites, 3, repeated: true, type: Amarula.Protocol.Proto.WasaPairingSuiteOffer)
+end
+
+defmodule Amarula.Protocol.Proto.WasaPairingSuiteOffer do
+  @moduledoc false
+
+  use Protobuf,
+    full_name: "proto.WasaPairingSuiteOffer",
+    protoc_gen_elixir_version: "0.17.1",
+    syntax: :proto3
+
+  field(:suite, 1,
+    proto3_optional: true,
+    type: Amarula.Protocol.Proto.WasaPairingSuite,
+    enum: true
+  )
+
+  field(:classicalPublicKey, 2, proto3_optional: true, type: :bytes)
+  field(:pqPublicKey, 3, proto3_optional: true, type: :bytes)
+  field(:pqKeyHash, 4, proto3_optional: true, type: :bytes)
 end
 
 defmodule Amarula.Protocol.Proto.WebFeatures do

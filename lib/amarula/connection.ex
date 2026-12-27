@@ -61,9 +61,9 @@ defmodule Amarula.Connection do
   # as delivered (see the duplicate_decrypt_error? branch), not nacked; WhatsApp's
   # accurate code for that case would be 496 (SignalErrorOldCounter), noted there.
   @nack_unhandled_error 500
-  # Baileys maxMsgRetryCount default — cap on retry-resends per message.
+  # Baileys maxMsgRetryCount default — cap on resends per message and device.
   @max_msg_retry_count 5
-  # A "send:" retry count is forgotten after the retry-cache window (#113).
+  # An outbound retry count is forgotten after the retry-cache window (#113).
   @send_retry_ttl_ms 5 * 60 * 1000
 
   # How long to wait for an IQ reply before failing the waiting caller.
@@ -79,7 +79,7 @@ defmodule Amarula.Connection do
   alias Amarula.Protocol.Crypto.Constants
 
   alias Amarula.Protocol.Signal.{PreKeys, SessionInjector, SessionStore}
-  alias Amarula.Protocol.Signal.{LidMappingFileStore, SessionCustodian}
+  alias Amarula.Protocol.Signal.LidMappingFileStore
   alias Amarula.Protocol.Signal.{DeviceListCache, TcTokenStore}
   alias Amarula.Protocol.Messages.Receipt
   alias Amarula.Protocol.Groups.Notification, as: GroupNotification
@@ -188,7 +188,7 @@ defmodule Amarula.Connection do
           # a not-yet-initialised state.
           task_supervisor: pid() | nil,
           pending_iqs: %{String.t() => {atom(), reference()}},
-          msg_retry_counts: %{String.t() => non_neg_integer()},
+          msg_retry_counts: %{(String.t() | {:send, String.t(), String.t()}) => non_neg_integer()},
           pending_sends: %{
             String.t() => %{
               msg_id: String.t(),
@@ -2316,55 +2316,87 @@ defmodule Amarula.Connection do
     state = send_message_ack(state, node)
     Amarula.Telemetry.emit([:amarula, :retry, :received], profile(state), %{count: 1})
 
-    {msg_id, participant} = Receive.retry_targets(node)
+    {msg_id, requester} = Receive.retry_targets(node)
 
-    cond do
-      is_nil(msg_id) ->
-        state
+    with true <- is_binary(msg_id) and JID.jid_user?(requester),
+         %{user: user} when user != "" <- JID.decode(requester),
+         key = {:send, msg_id, LidMappingFileStore.signal_address(conn(state), requester)},
+         false <- retry_exhausted?(state, key),
+         {recipient, message, stanza_attrs} <-
+           Receive.lookup_for_resend(retry_cache(state), profile(state), state.config, msg_id),
+         {:ok, attrs} <- retry_route(state, node, requester, recipient) do
+      retry = %{
+        requester: requester,
+        to: NodeUtils.get_attr(node, "from"),
+        attrs: attrs,
+        keys: if(NodeUtils.get_binary_node_child(node, "keys"), do: node),
+        count: retry_node_count(node)
+      }
 
-      retry_exhausted?(state, msg_id) ->
-        Logger.warning("Retry resend limit reached for #{msg_id} — not resending")
-        state
-
+      payload = SendOps.resend_payload(msg_id, message, stanza_attrs)
+      deliver_async(state, recipient, Map.put(payload, :retry, retry), nil)
+      bump_retry(state, key)
+    else
       true ->
-        state = bump_retry(state, msg_id)
-        resend_from_cache(state, node, msg_id, participant)
+        Logger.warning("Retry resend limit reached for #{msg_id}")
+        state
+
+      _ ->
         state
     end
   end
 
-  defp retry_exhausted?(state, msg_id),
-    do: Map.get(state.msg_retry_counts, "send:" <> msg_id, 0) >= @max_msg_retry_count
+  # Bind the route to the cached chat. The sender checks the exact device
+  # against the resolved account or group before touching its session.
+  defp retry_route(state, node, requester, recipient) do
+    from = NodeUtils.get_attr(node, "from")
+    attrs = Map.take(node.attrs, ["participant", "recipient"])
 
-  defp bump_retry(state, msg_id) do
-    key = "send:" <> msg_id
+    cond do
+      JID.jid_group?(recipient) and from == recipient ->
+        {:ok, attrs}
 
-    # Only this timer deletes a "send:" key; another delete would let a stale
-    # timer cut a newer window short.
+      JID.jid_user?(recipient) and from == requester ->
+        direct_retry_route(state, requester, recipient, Map.put(attrs, "device_fanout", "false"))
+
+      true ->
+        :error
+    end
+  end
+
+  defp direct_retry_route(state, requester, recipient, attrs) do
+    target = Map.get(attrs, "recipient")
+
+    cond do
+      target != nil and not same_retry_account?(state, target, recipient) ->
+        :error
+
+      Receive.own_account?(state, Amarula.Address.parse(requester)) ->
+        {:ok, Map.put_new(attrs, "recipient", recipient)}
+
+      same_retry_account?(state, requester, recipient) ->
+        {:ok, attrs}
+
+      true ->
+        :error
+    end
+  end
+
+  defp same_retry_account?(state, jid, recipient) do
+    JID.jid_user?(jid) and
+      LidMappingFileStore.signal_user(conn(state), jid) ==
+        LidMappingFileStore.signal_user(conn(state), recipient)
+  end
+
+  defp retry_exhausted?(state, key),
+    do: Map.get(state.msg_retry_counts, key, 0) >= @max_msg_retry_count
+
+  defp bump_retry(state, key) do
+    # Only this timer deletes the key, so an old timer cannot cut a new window short.
     unless Map.has_key?(state.msg_retry_counts, key),
       do: Process.send_after(self(), {:forget_send_retry, key}, @send_retry_ttl_ms)
 
     %{state | msg_retry_counts: Map.update(state.msg_retry_counts, key, 1, &(&1 + 1))}
-  end
-
-  # A late receipt may refer to an earlier session. Let the custodian check
-  # the original send under its normal serialization before installing keys.
-  defp maybe_inject_retry_keys(state, node, participant) do
-    id = NodeUtils.get_attr(node, "id")
-    addr = LidMappingFileStore.signal_address(conn(state), participant)
-    mode = {:retry, id, addr}
-
-    if NodeUtils.get_binary_node_child(node, "keys") do
-      SessionInjector.inject_retry(node, state.auth_creds, conn(state), state.instance_id, mode)
-      nil
-    else
-      # Fetch outside Connection. Keep the current session usable until the
-      # replacement has been verified and committed by the custodian.
-      if retry_node_count(node) >= 2 and
-           SessionCustodian.retry_current?(state.instance_id, conn(state), addr, id) do
-        {participant, mode}
-      end
-    end
   end
 
   defp retry_node_count(node) do
@@ -2373,38 +2405,6 @@ defmodule Amarula.Connection do
       n
     else
       _ -> 1
-    end
-  end
-
-  defp resend_from_cache(state, node, msg_id, participant) do
-    # No replayable message means there is no reason to change a session.
-    with true <- JID.jid_user?(participant),
-         {recipient, message, stanza_attrs} <-
-           Receive.lookup_for_resend(retry_cache(state), profile(state), state.config, msg_id),
-         true <- not JID.jid_group?(recipient) or NodeUtils.get_attr(node, "from") == recipient do
-      retry = %{
-        refresh: maybe_inject_retry_keys(state, node, participant),
-        own_device: own_retry_device(state, node, participant, recipient),
-        count: retry_node_count(node)
-      }
-
-      payload = SendOps.resend_payload(msg_id, message, stanza_attrs)
-      deliver_async(state, recipient, Map.put(payload, :retry, retry), nil)
-    else
-      _ ->
-        Logger.debug("Retry without cached message or requester")
-    end
-  end
-
-  # Bind a group receipt to the cached chat. Only our own account can
-  # request a targeted phone copy, never a third-party participant.
-  defp own_retry_device(state, node, participant, recipient) do
-    from = NodeUtils.get_attr(node, "from")
-    direct? = JID.jid_user?(recipient) and from == participant
-    group? = JID.jid_group?(recipient) and from == recipient
-
-    if (direct? or group?) and Receive.own_account?(state, Amarula.Address.parse(participant)) do
-      participant
     end
   end
 

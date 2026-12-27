@@ -67,7 +67,6 @@ defmodule Amarula.Protocol.Signal.SessionCustodian do
 
   @call_timeout 15_000
   @idle_timeout_ms 30_000
-  @retry_window_ms :timer.minutes(5)
 
   @type t :: GenServer.server()
   @type store :: map()
@@ -159,15 +158,7 @@ defmodule Amarula.Protocol.Signal.SessionCustodian do
   @spec encrypt(reference(), Conn.t(), String.t(), binary(), store()) ::
           {:ok, :pkmsg | :msg, binary()} | {:error, term()}
   def encrypt(instance_id, conn, addr, plaintext, store),
-    do: encrypt(instance_id, conn, addr, plaintext, store, nil)
-
-  @doc false
-  def encrypt(instance_id, conn, addr, plaintext, store, msg_id),
-    do: call_session(instance_id, conn, addr, {:encrypt, plaintext, store, msg_id})
-
-  @doc false
-  def retry_current?(instance_id, conn, addr, id),
-    do: call_session(instance_id, conn, addr, {:retry_current?, id}) == true
+    do: call_session(instance_id, conn, addr, {:encrypt, plaintext, store})
 
   @doc """
   Decrypt a `:pkmsg`/`:msg` against 1:1 session `addr`. `{:ok, plaintext,
@@ -182,7 +173,8 @@ defmodule Amarula.Protocol.Signal.SessionCustodian do
   @doc """
   Build an outgoing session for `addr` from a parsed prekey-bundle `device`.
   `:if_absent` skips when a session already exists (first-contact recheck);
-  `:always` re-initialises. `:ok`, `{:skipped, :session_exists}`, or `{:error, _}`.
+  `:always` re-initialises. `{:if_current, base_key}` guards a bundle fetch
+  against a concurrent session replacement, including across worker restarts.
   """
   @spec inject(
           reference(),
@@ -190,12 +182,12 @@ defmodule Amarula.Protocol.Signal.SessionCustodian do
           String.t(),
           map(),
           store(),
-          :always | :if_absent | {:retry, binary(), binary()}
+          :always | :if_absent | {:if_current, binary() | nil}
         ) ::
-          :ok | {:skipped, :session_exists} | {:error, term()}
+          :ok | {:skipped, :session_exists | :session_changed} | {:error, term()}
   def inject(instance_id, conn, addr, device, store, mode)
       when mode in [:always, :if_absent] or
-             (is_tuple(mode) and tuple_size(mode) == 3 and elem(mode, 0) == :retry),
+             (is_tuple(mode) and tuple_size(mode) == 2 and elem(mode, 0) == :if_current),
       do: call_session(instance_id, conn, addr, {:inject, device, store, mode})
 
   @doc "Read 1:1 record `addr` (`{:ok, record | nil}` | `{:error, _}`) — migration source read."
@@ -303,16 +295,10 @@ defmodule Amarula.Protocol.Signal.SessionCustodian do
   # `cached` holds the 1:1 session record in memory (write-through): loaded once on
   # first access, kept coherent because the custodian is the record's sole writer.
   # `:unloaded` distinguishes "not read yet" from a loaded-nil (no record).
-  def init(state), do: {:ok, Map.merge(state, %{cached: :unloaded, sent_ids: []}), state.idle_ms}
+  def init(state), do: {:ok, Map.put(state, :cached, :unloaded), state.idle_ms}
 
   @impl GenServer
-  def handle_call({:retry_current?, id}, _from, state),
-    do: {:reply, current_send?(state, id), state, state.idle_ms}
-
-  # Keep a bounded RAM-only list of original sends since the last inbound
-  # advance or session replacement. Resends do not extend the original deadline.
-  def handle_call({:encrypt, plaintext, store, msg_id}, _from, state) do
-    previous = state.sent_ids
+  def handle_call({:encrypt, plaintext, store}, _from, state) do
     {record, state} = cached_record(state)
 
     {reply, state} =
@@ -325,19 +311,6 @@ defmodule Amarula.Protocol.Signal.SessionCustodian do
             {:ok, type, ciphertext, record} = SessionCipher.encrypt(record, plaintext, store)
             {record, {:ok, type, ciphertext}}
           end)
-      end
-
-    state =
-      case reply do
-        {:ok, _, _} when is_binary(msg_id) ->
-          deadline = System.monotonic_time(:millisecond) + @retry_window_ms
-          %{state | sent_ids: [{msg_id, deadline} | Enum.take(previous, 63)]}
-
-        {:ok, _, _} ->
-          %{state | sent_ids: previous}
-
-        _ ->
-          state
       end
 
     {:reply, reply, state, state.idle_ms}
@@ -379,10 +352,18 @@ defmodule Amarula.Protocol.Signal.SessionCustodian do
     record = record || SessionRecord.new()
 
     {reply, state} =
-      if skip_injection?(mode, state, record) do
-        {{:skipped, :session_exists}, state}
-      else
-        mutate(state, fn -> {SessionBuilder.init_outgoing(record, device, store), :ok} end)
+      case {mode, SessionRecord.get_open_session(record)} do
+        {:if_absent, session} when not is_nil(session) ->
+          {{:skipped, :session_exists}, state}
+
+        {{:if_current, expected}, %{index_info: %{base_key: current}}} when current != expected ->
+          {{:skipped, :session_changed}, state}
+
+        {{:if_current, expected}, nil} when not is_nil(expected) ->
+          {{:error, :session_removed}, state}
+
+        _ ->
+          mutate(state, fn -> {SessionBuilder.init_outgoing(record, device, store), :ok} end)
       end
 
     {:reply, reply, state, state.idle_ms}
@@ -421,7 +402,7 @@ defmodule Amarula.Protocol.Signal.SessionCustodian do
     # resurrect it. Same write-through contract as store_and_cache/2.
     case delete_record(conn, key) do
       :ok ->
-        {:reply, :ok, %{state | cached: nil, sent_ids: []}, state.idle_ms}
+        {:reply, :ok, %{state | cached: nil}, state.idle_ms}
 
       {:error, reason} ->
         {:reply, {:error, {:storage_delete_failed, reason}}, state, state.idle_ms}
@@ -486,33 +467,12 @@ defmodule Amarula.Protocol.Signal.SessionCustodian do
     {:reply, reply, state, state.idle_ms}
   end
 
-  # The phone may reconnect after the normal 30-second idle interval.
-  # Drop the cached record but retain the guard until the newest send expires.
+  # Idle long enough → shed the process. Write-through means there's nothing to
+  # flush; the next op for this record re-starts a fresh custodian via for_address/3.
   @impl GenServer
-  def handle_info(:timeout, %{sent_ids: [{_, deadline} | _]} = state) do
-    remaining = deadline - System.monotonic_time(:millisecond)
-
-    if remaining > 0 do
-      {:noreply, %{state | cached: :unloaded}, remaining}
-    else
-      {:stop, :normal, state}
-    end
-  end
-
   def handle_info(:timeout, state), do: {:stop, :normal, state}
 
   # --- internals ---
-
-  defp current_send?(state, id) do
-    now = System.monotonic_time(:millisecond)
-    Enum.any?(state.sent_ids, fn {sent, deadline} -> sent == id and deadline > now end)
-  end
-
-  defp skip_injection?({:retry, id, addr}, state, _record),
-    do: addr != state.key or not current_send?(state, id)
-
-  defp skip_injection?(:if_absent, _, record), do: SessionRecord.get_open_session(record) != nil
-  defp skip_injection?(:always, _, _), do: false
 
   # The record from the in-memory cache, loading it once on first access.
   # `is_binary(key)`: 1:1 session ops key by the string signal-address. A group
@@ -563,7 +523,7 @@ defmodule Amarula.Protocol.Signal.SessionCustodian do
     pruned = SessionRecord.remove_old_sessions(record)
 
     case SessionStore.store_session(conn, key, pruned) do
-      :ok -> {:ok, %{state | cached: pruned, sent_ids: []}}
+      :ok -> {:ok, %{state | cached: pruned}}
       {:error, reason} -> {:error, {:storage_write_failed, reason}}
     end
   end

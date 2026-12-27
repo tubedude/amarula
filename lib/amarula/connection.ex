@@ -2327,9 +2327,8 @@ defmodule Amarula.Connection do
         state
 
       true ->
-        state = maybe_inject_retry_keys(state, node, participant)
         state = bump_retry(state, msg_id)
-        resend_from_cache(state, msg_id, participant)
+        resend_from_cache(state, node, msg_id, participant)
         state
     end
   end
@@ -2348,47 +2347,64 @@ defmodule Amarula.Connection do
     %{state | msg_retry_counts: Map.update(state.msg_retry_counts, key, 1, &(&1 + 1))}
   end
 
-  # A retry receipt may carry a <keys> bundle (a fresh session for the requester) —
-  # inject it so our re-encrypt uses the session the requester just advertised.
-  # When <keys> is absent on retry count >= 2 (e.g. hosted Cloud API / Coexistence
-  # devices, whatsmeow #1302 / #1307), wipe the requester's stale session so
-  # ConversationSender's `ensure_sessions` fetches a fresh prekey bundle on resend.
+  # A late receipt may refer to an earlier session. Let the custodian check
+  # the original send under its normal serialization before installing keys.
   defp maybe_inject_retry_keys(state, node, participant) do
-    case NodeUtils.get_binary_node_child(node, "keys") do
-      %Node{} ->
-        SessionInjector.inject_retry(node, state.auth_creds, conn(state), state.instance_id)
-        state
+    id = NodeUtils.get_attr(node, "id")
+    addr = LidMappingFileStore.signal_address(conn(state), participant)
+    mode = {:retry, id, addr}
 
-      _ ->
-        if retry_node_count(node) >= 2 and is_binary(participant) do
-          addr = LidMappingFileStore.signal_address(conn(state), participant)
-          SessionCustodian.replace(state.instance_id, conn(state), addr, nil)
-        end
-
-        state
+    if NodeUtils.get_binary_node_child(node, "keys") do
+      SessionInjector.inject_retry(node, state.auth_creds, conn(state), state.instance_id, mode)
+      nil
+    else
+      # Fetch outside Connection. Keep the current session usable until the
+      # replacement has been verified and committed by the custodian.
+      if retry_node_count(node) >= 2 and
+           SessionCustodian.retry_current?(state.instance_id, conn(state), addr, id) do
+        {participant, mode}
+      end
     end
   end
 
   defp retry_node_count(node) do
     with %Node{} = retry <- NodeUtils.get_binary_node_child(node, "retry"),
-         {n, _} <- Integer.parse(NodeUtils.get_attr(retry, "count") || "") do
+         {n, ""} when n > 0 <- Integer.parse(NodeUtils.get_attr(retry, "count") || "") do
       n
     else
       _ -> 1
     end
   end
 
-  defp resend_from_cache(state, msg_id, participant) do
-    # Built-in DETS cache first, then the consumer-supplied get_message callback
-    # (a store plugin) for messages older than the cache.
-    case Receive.lookup_for_resend(retry_cache(state), profile(state), state.config, msg_id) do
-      {recipient, message, stanza_attrs} ->
-        Logger.debug("Resending #{msg_id} to #{participant} (retry)")
-        payload = SendOps.resend_payload(msg_id, message, stanza_attrs)
-        deliver_async(state, recipient, payload, nil)
+  defp resend_from_cache(state, node, msg_id, participant) do
+    # No replayable message means there is no reason to change a session.
+    with true <- JID.jid_user?(participant),
+         {recipient, message, stanza_attrs} <-
+           Receive.lookup_for_resend(retry_cache(state), profile(state), state.config, msg_id),
+         true <- not JID.jid_group?(recipient) or NodeUtils.get_attr(node, "from") == recipient do
+      retry = %{
+        refresh: maybe_inject_retry_keys(state, node, participant),
+        own_device: own_retry_device(state, node, participant, recipient),
+        count: retry_node_count(node)
+      }
 
-      nil ->
-        Logger.debug("Retry for #{msg_id} but no cached/stored copy — cannot resend")
+      payload = SendOps.resend_payload(msg_id, message, stanza_attrs)
+      deliver_async(state, recipient, Map.put(payload, :retry, retry), nil)
+    else
+      _ ->
+        Logger.debug("Retry without cached message or requester")
+    end
+  end
+
+  # Bind a group receipt to the cached chat. Only our own account can
+  # request a targeted phone copy, never a third-party participant.
+  defp own_retry_device(state, node, participant, recipient) do
+    from = NodeUtils.get_attr(node, "from")
+    direct? = JID.jid_user?(recipient) and from == participant
+    group? = JID.jid_group?(recipient) and from == recipient
+
+    if (direct? or group?) and Receive.own_account?(state, Amarula.Address.parse(participant)) do
+      participant
     end
   end
 

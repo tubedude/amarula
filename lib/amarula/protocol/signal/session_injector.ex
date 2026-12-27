@@ -33,7 +33,13 @@ defmodule Amarula.Protocol.Signal.SessionInjector do
 
   Returns the number of sessions injected.
   """
-  @spec inject(map(), map(), Amarula.Conn.t(), reference(), :always | :if_absent) ::
+  @spec inject(
+          map(),
+          map(),
+          Amarula.Conn.t(),
+          reference(),
+          :always | :if_absent | {:retry, binary(), binary()}
+        ) ::
           non_neg_integer()
   def inject(result, creds, conn, instance_id, mode) do
     store = SessionStore.build(creds)
@@ -58,16 +64,20 @@ defmodule Amarula.Protocol.Signal.SessionInjector do
   `from` for a 1:1 retry). Falls back to `inject/5` if `<list>` is present.
   """
   @spec inject_retry(map(), map(), Amarula.Conn.t(), reference()) :: non_neg_integer()
-  def inject_retry(receipt, creds, conn, instance_id) do
+  def inject_retry(receipt, creds, conn, instance_id),
+    do: inject_retry(receipt, creds, conn, instance_id, :always)
+
+  @doc false
+  def inject_retry(receipt, creds, conn, instance_id, mode) do
     if NodeUtils.get_binary_node_child(receipt, "list") do
-      inject(receipt, creds, conn, instance_id, :always)
+      inject(receipt, creds, conn, instance_id, mode)
     else
       store = SessionStore.build(creds)
       jid = NodeUtils.get_attr(receipt, "participant") || NodeUtils.get_attr(receipt, "from")
 
       with jid when is_binary(jid) <- jid,
            {:ok, device} <- parse_retry_bundle(receipt),
-           :ok <- inject_device(jid, device, store, conn, instance_id, :always) do
+           :ok <- inject_device(jid, device, store, conn, instance_id, mode) do
         1
       else
         _ -> 0

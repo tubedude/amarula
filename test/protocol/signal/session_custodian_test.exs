@@ -154,6 +154,40 @@ defmodule Amarula.Protocol.Signal.SessionCustodianTest do
   end
 
   describe "inject/6" do
+    test "delayed retries expire individually and cannot keep an idle worker alive", ctx do
+      iid = ctx.instance_id
+      {:ok, pid} = SessionCustodian.for_address(iid, ctx.conn, @addr)
+      now = System.monotonic_time(:millisecond)
+      :sys.replace_state(pid, &%{&1 | sent_ids: [{"recent", now + 60_000}, {"old", now - 1}]})
+      send(pid, :timeout)
+      assert SessionCustodian.retry_current?(iid, ctx.conn, @addr, "recent")
+      refute SessionCustodian.retry_current?(iid, ctx.conn, @addr, "old")
+      :sys.replace_state(pid, &%{&1 | sent_ids: [{"recent", now - 1}]})
+      ref = Process.monitor(pid)
+      send(pid, :timeout)
+      assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
+    end
+
+    test "an inbound advance invalidates outstanding refresh requests", ctx do
+      s = store()
+      iid = ctx.instance_id
+      conn = ctx.conn
+
+      assert {:ok, _, _} =
+               SessionCustodian.decrypt(iid, conn, @addr, :pkmsg, h(@vectors["msg1"]["body"]), s)
+
+      assert {:ok, _, _} = SessionCustodian.encrypt(iid, conn, @addr, "reply", s, "sent")
+      assert SessionCustodian.retry_current?(iid, conn, @addr, "sent")
+
+      assert {:ok, _, _} =
+               SessionCustodian.decrypt(iid, conn, @addr, :pkmsg, h(@vectors["msg2"]["body"]), s)
+
+      refute SessionCustodian.retry_current?(iid, conn, @addr, "sent")
+
+      assert {:skipped, :session_exists} =
+               SessionCustodian.inject(iid, conn, @addr, %{}, s, {:retry, "sent", @addr})
+    end
+
     test ":if_absent skips when the record already has an open session", ctx do
       # Establish a session via a pkmsg first.
       assert {:ok, _, _} =

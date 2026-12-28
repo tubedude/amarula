@@ -173,12 +173,22 @@ defmodule Amarula.Protocol.Signal.SessionCustodian do
   @doc """
   Build an outgoing session for `addr` from a parsed prekey-bundle `device`.
   `:if_absent` skips when a session already exists (first-contact recheck);
-  `:always` re-initialises. `:ok`, `{:skipped, :session_exists}`, or `{:error, _}`.
+  `:always` re-initialises. `{:if_current, base_key}` guards a bundle fetch
+  against a concurrent session replacement, including across worker restarts.
   """
-  @spec inject(reference(), Conn.t(), String.t(), map(), store(), :always | :if_absent) ::
-          :ok | {:skipped, :session_exists} | {:error, term()}
-  def inject(instance_id, conn, addr, device, store, mode) when mode in [:always, :if_absent],
-    do: call_session(instance_id, conn, addr, {:inject, device, store, mode})
+  @spec inject(
+          reference(),
+          Conn.t(),
+          String.t(),
+          map(),
+          store(),
+          :always | :if_absent | {:if_current, binary() | nil}
+        ) ::
+          :ok | {:skipped, :session_exists | :session_changed} | {:error, term()}
+  def inject(instance_id, conn, addr, device, store, mode)
+      when mode in [:always, :if_absent] or
+             (is_tuple(mode) and tuple_size(mode) == 2 and elem(mode, 0) == :if_current),
+      do: call_session(instance_id, conn, addr, {:inject, device, store, mode})
 
   @doc "Read 1:1 record `addr` (`{:ok, record | nil}` | `{:error, _}`) — migration source read."
   @spec record(reference(), Conn.t(), String.t()) :: {:ok, map() | nil} | {:error, term()}
@@ -342,10 +352,18 @@ defmodule Amarula.Protocol.Signal.SessionCustodian do
     record = record || SessionRecord.new()
 
     {reply, state} =
-      if mode == :if_absent and SessionRecord.get_open_session(record) != nil do
-        {{:skipped, :session_exists}, state}
-      else
-        mutate(state, fn -> {SessionBuilder.init_outgoing(record, device, store), :ok} end)
+      case {mode, SessionRecord.get_open_session(record)} do
+        {:if_absent, session} when not is_nil(session) ->
+          {{:skipped, :session_exists}, state}
+
+        {{:if_current, expected}, %{index_info: %{base_key: current}}} when current != expected ->
+          {{:skipped, :session_changed}, state}
+
+        {{:if_current, expected}, nil} when not is_nil(expected) ->
+          {{:error, :session_removed}, state}
+
+        _ ->
+          mutate(state, fn -> {SessionBuilder.init_outgoing(record, device, store), :ok} end)
       end
 
     {:reply, reply, state, state.idle_ms}

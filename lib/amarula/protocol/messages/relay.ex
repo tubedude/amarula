@@ -31,14 +31,26 @@ defmodule Amarula.Protocol.Messages.Relay do
           Node.t()
   def build_message_stanza(msg_id, to, enc_type, ciphertext, account, opts \\ []) do
     ts = Keyword.get(opts, :timestamp, System.system_time(:second))
-    enc = Node.create("enc", %{"v" => "2", "type" => Atom.to_string(enc_type)}, ciphertext)
-    children = [enc] ++ maybe_device_identity(enc_type == :pkmsg, account)
 
-    Node.create(
-      "message",
-      %{"id" => msg_id, "to" => to, "type" => "text", "t" => Integer.to_string(ts)},
-      children
-    )
+    enc_attrs =
+      Map.merge(
+        %{"v" => "2", "type" => Atom.to_string(enc_type)},
+        Keyword.get(opts, :enc_attrs, %{})
+      )
+
+    enc = Node.create("enc", enc_attrs, ciphertext)
+
+    children =
+      [enc] ++
+        maybe_device_identity(enc_type == :pkmsg, account) ++
+        Keyword.get(opts, :extra_children, [])
+
+    attrs =
+      %{"id" => msg_id, "to" => to, "type" => "text", "t" => Integer.to_string(ts)}
+      |> put_edit(opts)
+      |> Map.merge(Keyword.get(opts, :extra_attrs, %{}))
+
+    Node.create("message", attrs, children)
   end
 
   @doc """

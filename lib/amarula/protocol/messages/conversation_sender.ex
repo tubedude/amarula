@@ -102,6 +102,7 @@ defmodule Amarula.Protocol.Messages.ConversationSender do
     LidMappingFileStore,
     SessionCustodian,
     SessionInjector,
+    SessionRecord,
     SessionStore,
     TcTokenStore
   }
@@ -262,8 +263,7 @@ defmodule Amarula.Protocol.Messages.ConversationSender do
 
       {:cont, %{message: message}} ->
         store_own_lid_mapping(state)
-        audience = Map.get(msg, :status_audience, [])
-        do_send(state, msg_id, jid, kind, message, stanza_attrs, enc_attrs, audience)
+        do_send(state, msg_id, jid, kind, message, stanza_attrs, enc_attrs, msg)
     end
   end
 
@@ -290,7 +290,7 @@ defmodule Amarula.Protocol.Messages.ConversationSender do
     Amarula.Plugin.run(conn.send_steps, ctx)
   end
 
-  defp do_send(state, msg_id, jid, kind, message, stanza_attrs, enc_attrs, audience) do
+  defp do_send(state, msg_id, jid, kind, message, stanza_attrs, enc_attrs, msg) do
     ctx = %{
       cm: state.cm,
       conn: state.conn,
@@ -310,7 +310,8 @@ defmodule Amarula.Protocol.Messages.ConversationSender do
       edit_attr: edit_attr(message),
       # Who may see a status post (`:status` kind only). WhatsApp's server does not
       # know it: the sender picks the audience and hands each device our sender key.
-      status_audience: audience,
+      status_audience: Map.get(msg, :status_audience, []),
+      retry: Map.get(msg, :retry),
       devices: [],
       participants: [],
       addressing_mode: nil,
@@ -342,6 +343,7 @@ defmodule Amarula.Protocol.Messages.ConversationSender do
   # the pipe result plus the JID-free outcome metadata for the send :stop event.
   defp run_pipe(ctx, msg_id, jid) do
     with {:ok, ctx} <- resolve_devices(ctx),
+         :ok <- refresh_retry_session(ctx),
          {:ok, ctx} <- ensure_sessions(ctx),
          {:ok, ctx} <- encrypt(ctx),
          :ok <- relay(ctx) do
@@ -412,7 +414,7 @@ defmodule Amarula.Protocol.Messages.ConversationSender do
   # group-metadata fetch. Either way the result is a flat list of device maps.
   defp resolve_devices(%{kind: :group} = ctx) do
     with {:ok, devices, addressing_mode} <- group_devices(ctx) do
-      {:ok, %{ctx | devices: devices, addressing_mode: addressing_mode}}
+      select_retry_device(%{ctx | addressing_mode: addressing_mode}, devices)
     end
   end
 
@@ -426,6 +428,15 @@ defmodule Amarula.Protocol.Messages.ConversationSender do
     with {:ok, users, addressing_mode} <- resolve_status_audience(ctx),
          {:ok, devices} <- user_devices(ctx, users) do
       {:ok, %{ctx | devices: devices, addressing_mode: addressing_mode}}
+    end
+  end
+
+  defp resolve_devices(%{kind: :dm, retry: %{requester: jid}} = ctx) do
+    user =
+      if own_device?(JID.decode(jid), ctx.creds.me), do: own_identity(ctx), else: ctx.target_jid
+
+    with {:ok, devices} <- user_devices(ctx, [user]) do
+      select_retry_device(ctx, devices)
     end
   end
 
@@ -453,6 +464,23 @@ defmodule Amarula.Protocol.Messages.ConversationSender do
       end
     end
   end
+
+  defp select_retry_device(%{retry: %{requester: jid}} = ctx, devices) when is_binary(jid) do
+    addr = LidMappingFileStore.signal_address(ctx.conn, jid)
+
+    device =
+      Enum.find(devices, fn device ->
+        LidMappingFileStore.signal_address(ctx.conn, device.jid) == addr
+      end)
+
+    if is_nil(device) or (ctx.kind == :group and hosted_device?(device)) do
+      {:error, {:resolve_devices, :unknown_retry_device}}
+    else
+      {:ok, %{ctx | devices: [device]}}
+    end
+  end
+
+  defp select_retry_device(ctx, devices), do: {:ok, %{ctx | devices: devices}}
 
   # WhatsApp rejects `status@broadcast` with error 400 / 479 when `<participants>`
   # mixes PN and LID JIDs, or when our own identity disagrees with the audience's
@@ -640,6 +668,35 @@ defmodule Amarula.Protocol.Messages.ConversationSender do
     end)
   end
 
+  defp refresh_retry_session(%{retry: %{keys: %Node{} = node}} = ctx) do
+    case SessionInjector.inject_retry(node, ctx.creds, ctx.conn, ctx.instance_id) do
+      1 -> :ok
+      0 -> {:error, {:refresh_session, :invalid_retry_keys}}
+    end
+  end
+
+  # Snapshot the open session before the IQ. The custodian compares its
+  # identity under the same lock that installs the replacement.
+  defp refresh_retry_session(%{retry: %{requester: jid, count: count}} = ctx) when count >= 2 do
+    addr = LidMappingFileStore.signal_address(ctx.conn, jid)
+
+    with {:ok, record} <- SessionCustodian.record(ctx.instance_id, ctx.conn, addr),
+         session = record && SessionRecord.get_open_session(record),
+         expected = session && session.index_info.base_key,
+         {:ok, reply} <- fetch_bundles(ctx, [jid]) do
+      case SessionInjector.refresh(reply, ctx.creds, ctx.conn, ctx.instance_id, addr, expected) do
+        :ok -> :ok
+        {:skipped, :session_changed} -> :ok
+        {:error, reason} -> {:error, {:refresh_session, reason}}
+      end
+    else
+      {:error, {:fetch_bundles, _}} = error -> error
+      {:error, reason} -> {:error, {:refresh_session, reason}}
+    end
+  end
+
+  defp refresh_retry_session(_), do: :ok
+
   # Step 2: ensure a Signal session per device, fetching bundles for any missing.
   defp ensure_sessions(%{devices: devices} = ctx) do
     devices
@@ -714,18 +771,23 @@ defmodule Amarula.Protocol.Messages.ConversationSender do
     {:ok, %{ctx | participants: participants}}
   end
 
+  # A group retry carries the original content and the current
+  # sender-key distribution in one device-encrypted copy. Do not advance the
+  # shared group chain or fan out a second message to other members.
+  defp encrypt(%{kind: :group, retry: %{requester: jid}, devices: [device]} = ctx)
+       when is_binary(jid) do
+    {_, skdm} = group_distribution(ctx)
+    distribution = skdm_message(ctx.target_jid, skdm).senderKeyDistributionMessage
+    plaintext = MessageEncoder.encode(%{ctx.message | senderKeyDistributionMessage: distribution})
+    {:ok, %{ctx | participants: [encrypt_for_device(ctx, device, plaintext)]}}
+  end
+
   # Step 3 (group): encrypt the message ONCE with our sender key (skmsg), and
   # distribute our sender-key-distribution-message (SKDM) to every participant
   # device as a per-device pkmsg so they can decrypt the skmsg. First send to a
   # group distributes keys to everyone; we redistribute on every send for now.
   defp encrypt(%{kind: kind, message: message} = ctx) when kind in [:group, :status] do
-    me_id = sender_identity(ctx)
-    sender_name = SenderKeyName.from_jids(ctx.target_jid, me_id)
-
-    # Our sender key for the group is one record → route the SKDM build + skmsg
-    # encrypt through its custodian (the per-record lock).
-    {:ok, skdm} =
-      SessionCustodian.create_skdm(ctx.instance_id, ctx.conn, sender_name, ctx.target_jid, me_id)
+    {sender_name, skdm} = group_distribution(ctx)
 
     {:ok, skmsg} =
       SessionCustodian.group_encrypt(
@@ -750,10 +812,36 @@ defmodule Amarula.Protocol.Messages.ConversationSender do
     {:ok, %{ctx | participants: participants, skmsg: skmsg}}
   end
 
+  defp group_distribution(ctx) do
+    me_id = sender_identity(ctx)
+    sender_name = SenderKeyName.from_jids(ctx.target_jid, me_id)
+
+    # Our sender key for the group is one record → route the SKDM build + skmsg
+    # encrypt through its custodian (the per-record lock).
+    {:ok, skdm} =
+      SessionCustodian.create_skdm(ctx.instance_id, ctx.conn, sender_name, ctx.target_jid, me_id)
+
+    {sender_name, skdm}
+  end
+
   # Step 4: build + relay the stanza. DM = a <participants> of per-device <enc>.
   # Group = the skmsg <enc> plus the SKDM <participants>.
   defp relay(%{participants: []} = ctx) do
     {:error, {:relay, {:no_encrypted_devices, ctx.target_jid}}}
+  end
+
+  defp relay(%{retry: %{to: to}, participants: [{_, type, ciphertext}]} = ctx) do
+    stanza =
+      Relay.build_message_stanza(
+        ctx.msg_id,
+        to,
+        type,
+        ciphertext,
+        ctx.creds.account,
+        relay_options(ctx)
+      )
+
+    Connection.relay_stanza(ctx.cm, stanza)
   end
 
   defp relay(%{kind: kind} = ctx) when kind in [:group, :status] do
@@ -764,10 +852,7 @@ defmodule Amarula.Protocol.Messages.ConversationSender do
         ctx.skmsg,
         ctx.participants,
         ctx.creds.account,
-        edit: ctx.edit_attr,
-        extra_attrs: stanza_attrs(ctx),
-        enc_attrs: enc_attrs(ctx),
-        extra_children: meta_children(ctx)
+        relay_options(ctx)
       )
 
     # relay_stanza enqueues the frame on the socket and replies :ok (it can't know
@@ -790,10 +875,7 @@ defmodule Amarula.Protocol.Messages.ConversationSender do
         ctx.target_jid,
         ctx.participants,
         ctx.creds.account,
-        edit: ctx.edit_attr,
-        extra_attrs: stanza_attrs(ctx),
-        enc_attrs: enc_attrs(ctx),
-        extra_children: tctoken_children(ctx) ++ meta_children(ctx)
+        relay_options(ctx)
       )
 
     result = Connection.relay_stanza(ctx.cm, stanza)
@@ -822,6 +904,22 @@ defmodule Amarula.Protocol.Messages.ConversationSender do
   # `type` and `mediatype` come from the message on every relay, so a resend
   # matches the first send (media without type="media" + per-<enc> mediatype is
   # rejected with 479). Explicit attrs (peer category, ...) still win.
+  defp relay_options(%{retry: retry} = ctx) do
+    tokens = if ctx.kind == :dm and is_nil(retry), do: tctoken_children(ctx), else: []
+
+    [
+      edit: ctx.edit_attr,
+      extra_attrs:
+        if(retry, do: Map.merge(stanza_attrs(ctx), retry.attrs), else: stanza_attrs(ctx)),
+      enc_attrs:
+        if(retry,
+          do: Map.put(enc_attrs(ctx), "count", Integer.to_string(retry.count)),
+          else: enc_attrs(ctx)
+        ),
+      extra_children: tokens ++ meta_children(ctx)
+    ]
+  end
+
   defp stanza_attrs(ctx),
     do: Map.merge(%{"type" => MessageContent.stanza_type(ctx.message)}, ctx.stanza_attrs)
 

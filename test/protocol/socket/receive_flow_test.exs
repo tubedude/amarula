@@ -25,7 +25,15 @@ defmodule Amarula.Protocol.Socket.ReceiveFlowTest do
   alias Amarula.Protocol.Crypto.Crypto
   alias Amarula.Protocol.Messages.{EditCrypto, Media, MessageEncoder}
   alias Amarula.Protocol.Proto
-  alias Amarula.Protocol.Signal.{LidMappingFileStore, SessionStore, TcTokenStore}
+
+  alias Amarula.Protocol.Signal.{
+    DeviceListCache,
+    LidMappingFileStore,
+    SessionInjector,
+    SessionStore,
+    TcTokenStore
+  }
+
   alias Amarula.Protocol.Socket.ConnectionSupervisor
   alias Amarula.Connection
 
@@ -295,13 +303,75 @@ defmodule Amarula.Protocol.Socket.ReceiveFlowTest do
       assert_receive {[:amarula, :retry, :received], ^ref, %{count: 1}, _meta}
     end
 
-    test "the outbound retry count is forgotten when its window ends (#113)", ctx do
-      inject(ctx, retry_receipt("3EB0FORGETME", @jid))
-      assert recv_frame().tag == "ack"
-      assert %{"send:3EB0FORGETME" => 1} = :sys.get_state(ctx.pid).msg_retry_counts
+    test "retry budgets and expiry are independent for two devices (#113)", ctx do
+      id = complete_send(ctx, "two devices")
+      other = "10000000001:2@s.whatsapp.net"
+      [primary] = DeviceListCache.get(ctx.conn, @jid)
+      :ok = DeviceListCache.put(ctx.conn, @jid, [primary, %{primary | jid: other, device: 2}])
 
-      send(ctx.pid, {:forget_send_retry, "send:3EB0FORGETME"})
-      refute Map.has_key?(:sys.get_state(ctx.pid).msg_retry_counts, "send:3EB0FORGETME")
+      for _ <- 1..5 do
+        inject(ctx, retry_receipt(id, @jid))
+        assert recv_frame().tag == "ack"
+        assert drain_to_message(ctx).attrs["to"] == @jid
+      end
+
+      inject(ctx, retry_receipt(id, @jid))
+      assert recv_frame().tag == "ack"
+      refute_receive {:frame_out, _}, 100
+
+      inject(ctx, retry_receipt(id, other))
+      assert recv_frame().tag == "ack"
+      resent = drain_to_message(ctx)
+      assert %{"to" => ^other, "device_fanout" => "false"} = resent.attrs
+      refute Map.has_key?(resent.attrs, "recipient")
+      refute NodeUtils.get_binary_node_child(resent, "participants")
+      assert NodeUtils.get_binary_node_child(resent, "device-identity")
+
+      first = {:send, id, "10000000001.0"}
+      second = {:send, id, "10000000001.2"}
+      assert %{^first => 5, ^second => 1} = :sys.get_state(ctx.pid).msg_retry_counts
+      send(ctx.pid, {:forget_send_retry, first})
+      assert :sys.get_state(ctx.pid).msg_retry_counts == %{second => 1}
+    end
+
+    test "PN and LID retries share a device budget and preserve the receipt route", ctx do
+      lid = "10000000004@lid"
+      LidMappingFileStore.store_mappings(ctx.conn, [{lid, @jid}])
+      id = complete_send(ctx, "aliases")
+
+      for jid <- [@jid, lid] do
+        inject(ctx, retry_receipt(id, jid))
+        assert recv_frame().tag == "ack"
+        assert drain_to_message(ctx).attrs["to"] == jid
+      end
+
+      assert :sys.get_state(ctx.pid).msg_retry_counts == %{{:send, id, "10000000004_1.0"} => 2}
+
+      own = retry_receipt(id, "10000000002:1@s.whatsapp.net")
+      inject(ctx, put_in(own.attrs["recipient"], lid))
+      assert recv_frame().tag == "ack"
+      assert drain_to_message(ctx).attrs["recipient"] == lid
+    end
+
+    test "unrelated accounts and mismatched recipients cannot trigger a resend", ctx do
+      id = complete_send(ctx, "private")
+      stranger = "999@s.whatsapp.net"
+      own = retry_receipt(id, "10000000002:1@s.whatsapp.net")
+
+      for receipt <- [retry_receipt(id, stranger), put_in(own.attrs["recipient"], stranger)] do
+        inject(ctx, receipt)
+        assert recv_frame().tag == "ack"
+      end
+
+      assert :sys.get_state(ctx.pid).msg_retry_counts == %{}
+      refute_receive {:frame_out, _}, 100
+    end
+
+    test "an unknown contact device cannot refresh a session or trigger fan-out", ctx do
+      id = complete_send(ctx, "unknown")
+      inject(ctx, retry_receipt(id, "10000000001:9@s.whatsapp.net", 2))
+      assert recv_frame().tag == "ack"
+      refute_receive {:frame_out, _}, 150
     end
 
     test "a retry for an id not in the cache acks but resends nothing", ctx do
@@ -310,6 +380,8 @@ defmodule Amarula.Protocol.Socket.ReceiveFlowTest do
       ack = recv_frame()
       assert ack.tag == "ack"
       assert attr(ack, "id") == "3EB0DOESNOTEXIST"
+
+      assert :sys.get_state(ctx.pid).msg_retry_counts == %{}
 
       # No cached copy and no get_message callback → nothing goes out.
       refute_receive {:frame_out, _}, 150
@@ -329,6 +401,13 @@ defmodule Amarula.Protocol.Socket.ReceiveFlowTest do
       sent = drain_to_message(ctx)
       msg_id = sent.attrs["id"]
       assert sent.attrs["type"] == "media"
+      participants = NodeUtils.get_binary_node_child(sent, "participants")
+      assert participants.content != []
+
+      for device <- participants.content do
+        assert NodeUtils.get_binary_node_child(device, "enc").attrs["mediatype"] == "image"
+      end
+
       inject(ctx, Node.create("ack", %{"class" => "message", "id" => msg_id}, nil))
       assert {:ok, ^msg_id} = Task.await(task, 2000)
 
@@ -341,14 +420,11 @@ defmodule Amarula.Protocol.Socket.ReceiveFlowTest do
       assert resent.attrs["id"] == msg_id
       assert resent.attrs["type"] == "media"
 
-      encs =
-        resent
-        |> NodeUtils.get_binary_node_child("participants")
-        |> Map.get(:content)
-        |> Enum.map(&NodeUtils.get_binary_node_child(&1, "enc"))
+      assert %{"to" => @jid, "device_fanout" => "false"} = resent.attrs
+      refute NodeUtils.get_binary_node_child(resent, "participants")
 
-      assert encs != []
-      assert Enum.all?(encs, &(&1.attrs["mediatype"] == "image"))
+      assert %Node{attrs: %{"mediatype" => "image", "count" => "1"}} =
+               NodeUtils.get_binary_node_child(resent, "enc")
     end
 
     test "a retried poll keeps type=poll and its <meta polltype>", ctx do
@@ -426,7 +502,274 @@ defmodule Amarula.Protocol.Socket.ReceiveFlowTest do
       assert SessionStore.load_session(ctx.conn, "10000000001.0") != nil
     end
 
-    test "a count>=2 retry receipt without <keys> wipes the stale session and fetches a fresh bundle on resend (whatsmeow #1302 / #1307)",
+    test "a late retry without a cached message leaves the current session untouched", ctx do
+      complete_send(ctx, "newer conversation")
+      before = SessionStore.load_session(ctx.conn, "10000000001.0")
+      assert before
+      node = retry_receipt("NOT_IN_CACHE", @jid)
+      inject(ctx, %{node | content: [Node.create("retry", %{"count" => "2"}, nil)]})
+      assert recv_frame().tag == "ack"
+      :sys.get_state(ctx.pid)
+      assert SessionStore.load_session(ctx.conn, "10000000001.0") == before
+      refute_receive {:frame_out, _}, 100
+    end
+
+    test "a contact phone receives the unwrapped message and the receipt count", ctx do
+      id = complete_send(ctx, "contact")
+      {phone, keys} = Amarula.Connection.Receive.retry_keys_node(creds([]))
+      registration = Node.create("registration", %{}, <<phone.registration_id::32>>)
+      receipt = retry_receipt(id, @jid, 3)
+      inject(ctx, %{receipt | content: receipt.content ++ [registration, keys]})
+      assert recv_frame().tag == "ack"
+      resent = recv_frame()
+      assert %{"to" => @jid, "device_fanout" => "false"} = resent.attrs
+      refute NodeUtils.get_binary_node_child(resent, "participants")
+
+      assert %Node{attrs: %{"count" => "3", "type" => "pkmsg"}, content: body} =
+               NodeUtils.get_binary_node_child(resent, "enc")
+
+      decoded = decrypt_retry(body, phone)
+      assert decoded.conversation == "contact"
+      refute decoded.deviceSentMessage
+    end
+
+    test "a phone retry targets only the primary LID and keeps the customer's session untouched",
+         ctx do
+      alias Amarula.Protocol.Signal.SessionCipher
+      lid = "10000000003@lid"
+
+      :sys.replace_state(ctx.pid, fn state ->
+        put_in(state.auth_creds.me, %{
+          id: "10000000002:7@s.whatsapp.net",
+          lid: "10000000003:7@lid"
+        })
+      end)
+
+      id = complete_send(ctx, "phone copy")
+      peer = SessionStore.load_session(ctx.conn, "10000000001.0")
+      assert peer
+      {phone, keys} = Amarula.Connection.Receive.retry_keys_node(creds([]))
+      registration = Node.create("registration", %{}, <<phone.registration_id::32>>)
+      receipt = retry_receipt(id, lid)
+      inject(ctx, %{receipt | content: receipt.content ++ [registration, keys]})
+      assert recv_frame().tag == "ack"
+      resent = drain_to_message(ctx)
+
+      assert %{"to" => ^lid, "id" => ^id, "device_fanout" => "false", "recipient" => @jid} =
+               resent.attrs
+
+      refute NodeUtils.get_binary_node_child(resent, "participants")
+
+      assert %Node{attrs: %{"count" => "1", "type" => "pkmsg"}, content: body} =
+               NodeUtils.get_binary_node_child(resent, "enc")
+
+      decoded = decrypt_retry(body, phone)
+      assert decoded.deviceSentMessage.destinationJid == @jid
+      assert decoded.deviceSentMessage.message.conversation == "phone copy"
+      assert SessionStore.load_session(ctx.conn, "10000000001.0") == peer
+
+      # A later valid inline bundle must still refresh the same message.
+      {new_phone, new_keys} = Amarula.Connection.Receive.retry_keys_node(creds([]))
+      reg = Node.create("registration", %{}, <<new_phone.registration_id::32>>)
+      inject(ctx, %{receipt | content: receipt.content ++ [reg, new_keys]})
+      assert recv_frame().tag == "ack"
+      retry_body = NodeUtils.get_binary_node_child(drain_to_message(ctx), "enc").content
+
+      assert {:ok, _, _, _} =
+               SessionCipher.decrypt_pre_key_whisper_message(
+                 nil,
+                 retry_body,
+                 SessionStore.build(new_phone)
+               )
+    end
+
+    test "a retry of an edit keeps the edit metadata and suppresses fan-out", ctx do
+      key = %Proto.MessageKey{remoteJid: @jid, fromMe: true, id: "original"}
+      edit = MessageEncoder.edit(key, "updated")
+      task = Task.async(fn -> Connection.send_message(ctx.pid, @jid, edit) end)
+      id = drain_to_message(ctx).attrs["id"]
+      inject(ctx, Node.create("ack", %{"class" => "message", "id" => id}, nil))
+      assert {:ok, ^id} = Task.await(task, 2000)
+
+      device = "10000000002:1@s.whatsapp.net"
+      inject(ctx, retry_receipt(id, device))
+      assert recv_frame().tag == "ack"
+      resent = drain_to_message(ctx)
+
+      assert %{
+               "id" => ^id,
+               "edit" => "1",
+               "to" => ^device,
+               "recipient" => @jid,
+               "device_fanout" => "false"
+             } = resent.attrs
+
+      assert %Node{attrs: %{"count" => "1", "decrypt-fail" => "hide"}} =
+               NodeUtils.get_binary_node_child(resent, "enc")
+
+      refute NodeUtils.get_binary_node_child(resent, "participants")
+    end
+
+    for kind <- [:send, :edit] do
+      test "group #{kind} retry delivers the body and sender key only to the requesting phone",
+           ctx do
+        alias Amarula.Protocol.Signal.Group.{SenderKeyName, SenderKeyStore}
+        group = "120363000000000001@g.us"
+        lid = "10000000003@lid"
+        me = %{id: "10000000002:7@s.whatsapp.net", lid: "10000000003:7@lid"}
+        :sys.replace_state(ctx.pid, fn state -> put_in(state.auth_creds.me, me) end)
+        key = %Proto.MessageKey{remoteJid: group, fromMe: true, id: "original"}
+
+        body =
+          %{send: MessageEncoder.text("reply"), edit: MessageEncoder.edit(key, "updated")}[
+            unquote(kind)
+          ]
+
+        task = Task.async(fn -> Connection.send_message(ctx.pid, group, body) end)
+        answer_group_query(ctx, group, lid)
+        original = drain_to_message(ctx)
+        id = original.attrs["id"]
+        assert NodeUtils.get_binary_node_child(original, "enc").attrs["type"] == "skmsg"
+        inject(ctx, Node.create("ack", %{"class" => "message", "id" => id}, nil))
+        assert {:ok, ^id} = Task.await(task, 2000)
+
+        name = SenderKeyName.from_jids(group, me.lid)
+        assert {:ok, chain} = SenderKeyStore.load_sender_key(ctx.conn, name)
+        peer = SessionStore.load_session(ctx.conn, "10000000004_1.0")
+        assert peer
+        {phone, keys} = Amarula.Connection.Receive.retry_keys_node(creds([]))
+        registration = Node.create("registration", %{}, <<phone.registration_id::32>>)
+        receipt = retry_receipt(id, group)
+        attrs = Map.put(receipt.attrs, "participant", lid)
+        request = %{receipt | attrs: attrs, content: receipt.content ++ [registration, keys]}
+
+        inject(ctx, put_in(request.attrs["from"], "987@g.us"))
+        assert recv_frame().tag == "ack"
+        refute_receive {:frame_out, _}, 100
+
+        # Exercise a real idle shutdown before the receipt arrives.
+        iid = :sys.get_state(ctx.pid).instance_id
+
+        {:ok, worker} =
+          Amarula.Protocol.Signal.SessionCustodian.for_address(iid, ctx.conn, "10000000003_1.0")
+
+        ref = Process.monitor(worker)
+        send(worker, :timeout)
+        assert_receive {:DOWN, ^ref, :process, ^worker, :normal}
+
+        inject(ctx, request)
+        assert recv_frame().tag == "ack"
+        answer_group_query(ctx, group, lid)
+        retry = drain_to_message(ctx)
+        assert %{"id" => ^id, "to" => ^group, "participant" => ^lid} = retry.attrs
+        assert retry.attrs["edit"] == original.attrs["edit"]
+        refute NodeUtils.get_binary_node_child(retry, "participants")
+
+        assert %Node{attrs: %{"type" => "pkmsg", "count" => "1"}, content: encrypted} =
+                 NodeUtils.get_binary_node_child(retry, "enc")
+
+        decoded = decrypt_retry(encrypted, phone)
+        assert decoded.senderKeyDistributionMessage.groupId == group
+
+        assert byte_size(decoded.senderKeyDistributionMessage.axolotlSenderKeyDistributionMessage) >
+                 0
+
+        assert %{decoded | senderKeyDistributionMessage: nil} == body
+        assert SenderKeyStore.load_sender_key(ctx.conn, name) == {:ok, chain}
+        assert SessionStore.load_session(ctx.conn, "10000000004_1.0") == peer
+
+        # The same targeted shape applies to a different group member.
+        contact = "10000000004@lid"
+        inject(ctx, put_in(receipt.attrs["participant"], contact))
+        assert recv_frame().tag == "ack"
+        answer_group_query(ctx, group, lid)
+        external = drain_to_message(ctx)
+        assert %{"to" => ^group, "participant" => ^contact} = external.attrs
+        refute NodeUtils.get_binary_node_child(external, "participants")
+        assert NodeUtils.get_binary_node_child(external, "enc").attrs["type"] in ["pkmsg", "msg"]
+        assert SenderKeyStore.load_sender_key(ctx.conn, name) == {:ok, chain}
+      end
+    end
+
+    for scenario <- [:busy_session, :custodian_restart] do
+      test "a cached retry can refresh after #{scenario}", ctx do
+        id = complete_send(ctx, "original")
+
+        case unquote(scenario) do
+          :busy_session ->
+            for _ <- 1..64, do: complete_send(ctx, "later")
+
+          :custodian_restart ->
+            iid = :sys.get_state(ctx.pid).instance_id
+
+            {:ok, pid} =
+              Amarula.Protocol.Signal.SessionCustodian.for_address(iid, ctx.conn, "10000000001.0")
+
+            GenServer.stop(pid)
+        end
+
+        receipt = retry_receipt(id, @jid)
+        inject(ctx, %{receipt | content: [Node.create("retry", %{"count" => "2"}, nil)]})
+        assert recv_frame().tag == "ack"
+        iq = recv_frame()
+        assert iq.tag == "iq"
+        assert attr(iq, "xmlns") == "encrypt"
+        inject(ctx, bundle_reply(attr(iq, "id"), [@jid]))
+        assert drain_to_message(ctx).attrs["id"] == id
+      end
+    end
+
+    test "a replacement during a bundle fetch wins over the late response", ctx do
+      id = complete_send(ctx, "before refresh")
+      receipt = retry_receipt(id, @jid)
+      inject(ctx, %{receipt | content: [Node.create("retry", %{"count" => "2"}, nil)]})
+      assert recv_frame().tag == "ack"
+      iq = recv_frame()
+      assert attr(iq, "xmlns") == "encrypt"
+      addr = "10000000001.0"
+      state = :sys.get_state(ctx.pid)
+
+      assert SessionInjector.inject(
+               bundle_reply("new", [@jid]),
+               state.auth_creds,
+               ctx.conn,
+               state.instance_id,
+               :always
+             ) == 1
+
+      current = SessionStore.load_session(ctx.conn, addr)
+      assert map_size(current.sessions) == 2
+      inject(ctx, bundle_reply(attr(iq, "id"), [@jid]))
+      assert drain_to_message(ctx).attrs["id"] == id
+      after_retry = SessionStore.load_session(ctx.conn, addr)
+      assert Map.keys(after_retry.sessions) == Map.keys(current.sessions)
+    end
+
+    test "a missing or malformed bundle leaves the previous session intact without replay", ctx do
+      id = complete_send(ctx, "stale")
+      previous = SessionStore.load_session(ctx.conn, "10000000001.0")
+      bad = Node.create("user", %{"jid" => @jid}, [])
+
+      for users <- [[], [bundle_user_node("999@s.whatsapp.net")], [bad]] do
+        inject(ctx, retry_receipt(id, @jid, 2))
+        assert recv_frame().tag == "ack"
+        iq = recv_frame()
+        assert attr(iq, "xmlns") == "encrypt"
+
+        inject(
+          ctx,
+          Node.create("iq", %{"type" => "result", "id" => attr(iq, "id")}, [
+            Node.create("list", %{}, users)
+          ])
+        )
+
+        refute_receive {:frame_out, _}, 100
+        assert SessionStore.load_session(ctx.conn, "10000000001.0") == previous
+        refute SessionStore.load_session(ctx.conn, "999.0")
+      end
+    end
+
+    test "a count>=2 retry receipt without <keys> fetches a fresh bundle on resend (whatsmeow #1302 / #1307)",
          ctx do
       msg_id = complete_send(ctx, "hosted retry without keys")
       assert SessionStore.load_session(ctx.conn, "10000000001.0") != nil
@@ -443,7 +786,7 @@ defmodule Amarula.Protocol.Socket.ReceiveFlowTest do
       assert ack.tag == "ack"
       assert attr(ack, "class") == "receipt"
 
-      # Because the stale session was wiped, the resend must issue an xmlns="encrypt"
+      # The resend must issue an xmlns="encrypt"
       # prekey-bundle IQ for @jid before framing the resent <message>.
       encrypt_iq = recv_frame()
       assert encrypt_iq.tag == "iq"
@@ -455,18 +798,47 @@ defmodule Amarula.Protocol.Socket.ReceiveFlowTest do
         |> Map.get(:content)
         |> Enum.map(&NodeUtils.get_attr(&1, "jid"))
 
-      assert @jid in requested
+      assert requested == [@jid]
       inject(ctx, bundle_reply(attr(encrypt_iq, "id"), requested))
 
       resent = drain_to_message(ctx)
       assert resent.attrs["id"] == msg_id
+      assert NodeUtils.get_binary_node_child(resent, "enc").attrs["count"] == "2"
       assert SessionStore.load_session(ctx.conn, "10000000001.0") != nil
     end
   end
 
-  defp retry_receipt(msg_id, from) do
+  defp decrypt_retry(body, phone) do
+    {:ok, padded, _, _} =
+      Amarula.Protocol.Signal.SessionCipher.decrypt_pre_key_whisper_message(
+        nil,
+        body,
+        SessionStore.build(phone)
+      )
+
+    Proto.Message.decode(binary_part(padded, 0, byte_size(padded) - :binary.last(padded)))
+  end
+
+  defp answer_group_query(ctx, group, lid) do
+    iq = recv_frame()
+    assert attr(iq, "xmlns") == "w:g2"
+
+    members =
+      for {user, pn} <- [{lid, @me_jid}, {"10000000004@lid", @jid}] do
+        Node.create("participant", %{"jid" => user, "phone_number" => pn}, nil)
+      end
+
+    meta = Node.create("group", %{"id" => group, "addressing_mode" => "lid"}, members)
+    inject(ctx, Node.create("iq", %{"type" => "result", "id" => attr(iq, "id")}, [meta]))
+  end
+
+  defp retry_receipt(msg_id, from, count \\ 1) do
     Node.create("receipt", %{"from" => from, "id" => msg_id, "type" => "retry", "t" => "1"}, [
-      Node.create("retry", %{"count" => "1", "id" => msg_id, "v" => "1"}, nil)
+      Node.create(
+        "retry",
+        %{"count" => Integer.to_string(count), "id" => msg_id, "v" => "1"},
+        nil
+      )
     ])
   end
 
